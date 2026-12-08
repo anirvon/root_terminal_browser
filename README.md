@@ -4,46 +4,60 @@ Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane t
 
 ## Build and run
 
-On Ubuntu or WSL2 Ubuntu, install the build tools, Python, and the font for terminal PNG files. The reader requires Python 3.8 or later. The release tests used Python 3.10.
+### 1. Install the tools
+
+Run these commands in an Ubuntu or WSL2 Ubuntu terminal. If you already have the tools, go to [step 2](#2-clone-build-and-open-the-sample-file).
 
 ```sh
 sudo apt update
-sudo apt install -y build-essential python3 python3-venv curl fonts-dejavu-core
+sudo apt install -y git build-essential python3 python3-venv curl fonts-dejavu-core
 ```
 
-If you already have Rust 1.75 or later and Cargo, skip this step. Otherwise, install Rust and Cargo with rustup.
+The build requires Python 3.8 or later, Rust 1.75 or later, and Cargo. If you need Rust or Cargo, run these commands and accept the default installation.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 . "$HOME/.cargo/env"
 ```
 
-After cloning the repository, enter its directory and run the build script.
+### 2. Clone, build, and open the sample file
+
+Run these commands from the directory where you want to keep the project.
 
 ```sh
+git clone https://github.com/anirvon/root_terminal_browser.git
 cd root_terminal_browser
 python3 build.py
-```
-
-The default build supports browsing and terminal PNG export. It installs the packages from `requirements.txt` and builds a stripped release executable with Cargo. For ROOT canvas export, run `python3 build.py --with-root`. This option uses PyROOT if the environment can import it. Otherwise, it installs CERN's `ROOT` wheel. An existing PyROOT installation remains available after a default build. The older `--without-root` flag also selects the default build. [CERN ROOT installation options](https://root.cern/getroot/)
-
-On a Linux filesystem, the script uses `.venv`. If the checkout is on a Windows drive such as `/mnt/c`, the script installs the Python packages on the WSL Linux filesystem to speed up startup. Each checkout has its own environment under `~/.local/share/root-terminal-browser`, or under `$XDG_DATA_HOME/root-terminal-browser` if set. The `.root-browser-venv` link points to the environment used by the build. To update an older checkout, run the build script once.
-
-Open your ROOT file. The browser finds the project's Python environment automatically. The top line shows the browser version. You can also print it with `./target/release/root-browser --version`.
-
-```sh
-./target/release/root-browser "/path/to/data.root"
-```
-
-To try the browser, open the sample file included with the project. Open `spectra` to see the energy histogram and the 2D energy response map. Open `Events` to browse its two branches.
-
-```sh
 ./target/release/root-browser examples/axis-demo.root
 ```
 
-To generate a new copy, run `.root-browser-venv/bin/python examples/make_demo.py demo.root`.
+Select `spectra` to see the energy histogram and the 2D response map, or select `Events` to browse its branches. Press `q` to quit.
+
+### 3. Run from any directory (optional)
+
+Run these commands once from the project directory to add `root-browser` to your Bash `PATH` and check the installed version.
+
+```bash
+printf 'export PATH=%q:"$PATH"\n' "$PWD/target/release" >> ~/.bashrc
+source ~/.bashrc
+root-browser --version
+```
+
+You can now open your own file from any directory.
+
+```sh
+root-browser "/path/to/data.root"
+```
+
+### Build options and Python environment
+
+The default build installs the packages in `requirements.txt` and builds the release executable. It supports browsing and terminal PNG export. To also export ROOT canvases, run `python3 build.py --with-root` from the project directory. This command uses PyROOT if the project environment can import it. Otherwise, it installs CERN's `ROOT` wheel. The default build keeps an existing PyROOT installation. The older `--without-root` flag selects the default build. [CERN ROOT installation options](https://root.cern/getroot/)
+
+On a Linux filesystem, the script uses `.venv`. If the checkout is on a Windows drive such as `/mnt/c`, the script installs the Python packages on the WSL Linux filesystem to speed up startup. Each checkout has its own environment under `~/.local/share/root-terminal-browser`, or under `$XDG_DATA_HOME/root-terminal-browser` if set. The `.root-browser-venv` link points to the environment used by the build. To update an older checkout, run the build script once.
 
 Cargo includes the Python reader in the executable. A binary in the project's `target/` directory finds the environment through `.root-browser-venv`, even when you start it from another directory. It also supports older checkouts that use `.venv`. A standalone copy uses `python3` from your `PATH`. To select an interpreter for either case, set `ROOT_BROWSER_PYTHON` to the full path of the Python executable.
+
+To generate a new sample file, run `.root-browser-venv/bin/python examples/make_demo.py demo.root`.
 
 ## Controls
 
