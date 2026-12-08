@@ -1,0 +1,442 @@
+use crate::reader::{AxisStats, Heatmap, Histogram, Kind, Node, Reader, Reply};
+use crate::export::{Frame, SavePrompt};
+use crossterm::event::KeyCode;
+use serde_json::Value;
+use std::io;
+
+pub struct Row {
+    pub node: Node,
+    pub depth: usize,
+    pub expanded: bool,
+    detail: Option<String>,
+}
+
+pub enum View {
+    Message(String),
+    Plot(Vec<Histogram>),
+    Map(Heatmap),
+}
+
+#[derive(serde::Serialize)]
+pub struct StatsBox {
+    pub fields: Vec<(&'static str, String)>,
+}
+
+fn stat_number(value: f64) -> String {
+    if value == 0.0 { return "0".into(); }
+    let order = value.abs().log10().floor() as i32;
+    if !(-4..4).contains(&order) { return format!("{value:.3e}"); }
+    let precision = (3 - order) as usize;
+    let text = format!("{value:.precision$}");
+    if precision == 0 { text } else { text.trim_end_matches('0').trim_end_matches('.').into() }
+}
+
+pub fn entry_count(value: f64) -> String {
+    if value.fract() == 0.0 { value.to_string() } else { stat_number(value) }
+}
+
+impl View {
+    pub fn stats_box(&self) -> Option<StatsBox> {
+        let mut fields = Vec::new();
+        let mut axis = |labels: [&'static str; 2], stats: Option<AxisStats>| {
+            for (label, value) in labels.into_iter().zip([stats.map(|s| s.mean), stats.map(|s| s.std_dev)]) {
+                fields.push((label, value.map(stat_number).unwrap_or_else(|| "n/a".into())));
+            }
+        };
+        let entries = match self {
+            View::Plot(history) => {
+                let h = history.last()?;
+                axis(["Mean", "Std Dev"], h.stats);
+                h.finite.map_or_else(|| entry_count(h.entries), |n| n.to_string())
+            }
+            View::Map(h) => {
+                axis(["Mean x", "Std Dev x"], h.stats[0]);
+                axis(["Mean y", "Std Dev y"], h.stats[1]);
+                entry_count(h.entries)
+            }
+            View::Message(_) => return None,
+        };
+        fields.insert(0, ("Entries", entries));
+        Some(StatsBox { fields })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Work {
+    List(usize),
+    Preview(Option<usize>),
+    Save(usize),
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+pub struct Scales {
+    pub x: bool,
+    pub y: bool,
+    pub z: bool,
+}
+
+pub struct Browser {
+    pub rows: Vec<Row>,
+    pub selected: usize,
+    pub offset: usize,
+    pub heading: String,
+    pub view: View,
+    pub plot_revision: u64,
+    pub pending: Option<Work>,
+    pub scales: Scales,
+    pub rebin_input: Option<String>,
+    pub aspect_input: Option<String>,
+    pub aspect: Option<f64>,
+    pub notice: String,
+    pub save_input: Option<SavePrompt>,
+    pub save_directory: String,
+    pub page_rows: usize,
+    pub file_info: Option<usize>,
+    pub show_stats: bool,
+    // Apply the selection's requested state after any outstanding read has completed.
+    container_open: Option<bool>,
+}
+
+impl Browser {
+    pub fn new(nodes: Vec<Node>) -> Self {
+        let message = if nodes.is_empty() { "This ROOT file is empty." } else { "Use the arrows to select a histogram or branch." };
+        Self {
+            rows: Self::rows_at(nodes, 0).collect(),
+            selected: 0,
+            offset: 0,
+            heading: "Histogram".into(),
+            view: View::Message(message.into()),
+            plot_revision: 0,
+            pending: None,
+            scales: Scales::default(),
+            rebin_input: None,
+            aspect_input: None,
+            aspect: None,
+            notice: String::new(),
+            save_input: None,
+            save_directory: "~".into(),
+            page_rows: 1,
+            file_info: None,
+            show_stats: false,
+            container_open: Some(true),
+        }
+    }
+
+    fn rows_at(nodes: Vec<Node>, depth: usize) -> impl Iterator<Item = Row> {
+        nodes.into_iter().map(move |node| Row { node, depth, expanded: false, detail: None })
+    }
+
+    // The visible rows are in preorder. Walk back one level at a time to find the selected path.
+    fn ancestors(&self, index: usize) -> Vec<usize> {
+        let mut path = vec![index];
+        let mut depth = self.rows[index].depth;
+        for i in (0..index).rev() {
+            if depth == 0 {
+                break;
+            }
+            if self.rows[i].depth < depth {
+                path.push(i);
+                depth = self.rows[i].depth;
+            }
+        }
+        path.reverse();
+        path
+    }
+
+    fn collapse(&mut self) {
+        let index = self.selected;
+        let depth = self.rows[index].depth;
+        let children = self.rows[index + 1..].iter().take_while(|row| row.depth > depth).count();
+        self.rows.drain(index + 1..index + 1 + children);
+        self.rows[index].expanded = false;
+    }
+
+    fn path(&self) -> Vec<Value> {
+        self.ancestors(self.selected).iter().map(|&i| self.rows[i].node.key.clone()).collect()
+    }
+
+    fn listing_selected(&self) -> bool { matches!(self.pending, Some(Work::List(i)) if i == self.selected) }
+
+    pub fn enter_closes_group(&self) -> bool {
+        self.rows.get(self.selected).is_some_and(|row| row.node.kind == Kind::Container
+            && self.container_open.unwrap_or(row.expanded || self.listing_selected()))
+    }
+
+    pub fn preview(&mut self, reader: &mut Reader) -> io::Result<()> {
+        if self.rows.is_empty() { return Ok(()); }
+        if let Some(Work::Preview(Some(index))) = self.pending {
+            if index == self.selected { return Ok(()); }
+            if self.rows[index].node.kind == Kind::Branch { reader.request("cancel", &[])?; }
+            self.pending = Some(Work::Preview(None));
+        }
+        self.heading = self.ancestors(self.selected).iter().map(|&i| self.rows[i].node.name.as_str()).collect::<Vec<_>>().join("/");
+        let row = &self.rows[self.selected];
+        if row.node.kind != Kind::Container { self.container_open = None; }
+        self.view = match row.node.kind {
+            Kind::Container => {
+                if self.pending.is_none() {
+                    match self.container_open.take() {
+                        Some(true) if !row.expanded => {
+                            reader.request("list", &self.path())?;
+                            self.pending = Some(Work::List(self.selected));
+                        }
+                        Some(false) if row.expanded => self.collapse(),
+                        _ => (),
+                    }
+                }
+                let row = &self.rows[self.selected];
+                let message = if self.listing_selected() { "Reading ROOT data..." }
+                              else { row.detail.as_deref().unwrap_or(&row.node.classname) };
+                View::Message(message.into())
+            }
+            Kind::Other => View::Message(format!("Display unavailable for {}.", row.node.classname)),
+            _ => {
+                if self.pending.is_none() {
+                    reader.request("plot", &self.path())?;
+                    self.pending = Some(Work::Preview(Some(self.selected)));
+                }
+                View::Message("Reading ROOT data...".into())
+            }
+        };
+        Ok(())
+    }
+
+    fn plot_key(&mut self, key: KeyCode) -> bool {
+        self.notice.clear();
+        if let Some(input) = &mut self.aspect_input {
+            match key {
+                KeyCode::Esc => self.aspect_input = None,
+                KeyCode::Backspace => { input.pop(); }
+                KeyCode::Char(ch) if input.len() < 32 => input.push(ch),
+                KeyCode::Enter => {
+                    let text = self.aspect_input.take().unwrap();
+                    let text = text.trim();
+                    if text.is_empty() || text.eq_ignore_ascii_case("auto") {
+                        self.aspect = None;
+                    } else {
+                        let positive = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0);
+                        let ratio = match text.split_once(':') {
+                            Some((w, h)) => positive(w).zip(positive(h)).map(|(w, h)| w / h),
+                            None => positive(text),
+                        };
+                        match ratio.filter(|n| n.is_finite() && *n > 0.0) {
+                            Some(n) => self.aspect = Some(n),
+                            None => self.notice = "Use a positive aspect ratio such as 4:3, or auto.".into(),
+                        }
+                    }
+                }
+                _ => (),
+            }
+            return true;
+        }
+        if let View::Plot(history) = &mut self.view {
+            if let Some(input) = &mut self.rebin_input {
+                match key {
+                    KeyCode::Char(c) if c.is_ascii_digit() && input.len() < 20 => input.push(c),
+                    KeyCode::Backspace => { input.pop(); }
+                    KeyCode::Esc => self.rebin_input = None,
+                    KeyCode::Enter => {
+                        let factor = input.parse().unwrap_or(0);
+                        self.rebin_input = None;
+                        if factor != 1 {
+                            match history.last().unwrap().rebin(factor) {
+                                Ok(rebinned) => { history.push(rebinned); self.plot_revision += 1; }
+                                Err(error) => self.notice = error.into(),
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+                return true;
+            }
+            match key {
+                KeyCode::Char('r') => { self.rebin_input = Some(String::new()); return true; }
+                KeyCode::Char(c @ ('u' | 'U')) => {
+                    if history.len() > 1 {
+                        history.truncate(if c == 'u' { history.len() - 1 } else { 1 });
+                        self.plot_revision += 1;
+                    }
+                    return true;
+                }
+                _ => (),
+            }
+        }
+        if matches!(self.view, View::Message(_)) {
+            return false;
+        }
+        match key {
+            KeyCode::Char('a') => self.aspect_input = Some(String::new()),
+            KeyCode::Char('x') => self.scales.x = !self.scales.x,
+            KeyCode::Char('y') => self.scales.y = !self.scales.y,
+            KeyCode::Char('z') if matches!(self.view, View::Map(_)) => self.scales.z = !self.scales.z,
+            KeyCode::Char('z') => self.notice = "Z controls the 2D histogram color scale.".into(),
+            KeyCode::Char('0') => self.scales = Scales::default(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn key(&mut self, key: KeyCode, page: usize, reader: &mut Reader, snapshot: impl FnOnce() -> Option<Frame>) -> io::Result<()> {
+        if let Some(offset) = &mut self.file_info {
+            match key {
+                KeyCode::Esc | KeyCode::Char('I') => self.file_info = None,
+                KeyCode::Down => *offset = offset.saturating_add(1),
+                KeyCode::Up => *offset = offset.saturating_sub(1),
+                _ => (),
+            }
+            return Ok(());
+        }
+        if let Some(input) = &mut self.save_input {
+            match key {
+                KeyCode::Esc => self.save_input = None,
+                KeyCode::Tab => input.terminal = !input.terminal,
+                KeyCode::Backspace => { input.directory.pop(); }
+                KeyCode::Char(c) if !c.is_control() => input.directory.push(c),
+                KeyCode::Enter => {
+                    let input = self.save_input.take().unwrap();
+                    match input.save(reader, self) {
+                        Ok(()) => { self.pending = Some(Work::Save(self.selected)); self.notice = "Saving PNG...".into(); }
+                        Err(error) => self.notice = error.to_string(),
+                    }
+                }
+                _ => (),
+            }
+            return Ok(());
+        }
+        if key == KeyCode::Char('s') && self.pending.is_none() && self.rebin_input.is_none() && self.aspect_input.is_none()
+            && !matches!(self.view, View::Message(_)) {
+            self.notice.clear();
+            self.save_input = snapshot().map(|frame| SavePrompt { directory: String::new(), terminal: true, frame });
+            return Ok(());
+        }
+        if self.plot_key(key) {
+            return Ok(());
+        }
+        if key == KeyCode::Char('i') { self.show_stats = !self.show_stats; return Ok(()); }
+        if key == KeyCode::Char('I') { self.file_info = Some(0); return Ok(()); }
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        let last = self.rows.len() - 1;
+        let before = self.selected;
+        match key {
+            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Down => self.selected = (self.selected + 1).min(last),
+            KeyCode::PageUp => self.selected = self.selected.saturating_sub(page),
+            KeyCode::PageDown => self.selected = (self.selected + page).min(last),
+            KeyCode::Home => self.selected = 0,
+            KeyCode::End => self.selected = last,
+            KeyCode::Left if self.rows[self.selected].expanded || self.container_open == Some(true) || self.listing_selected() => {
+                self.container_open = Some(false);
+                self.preview(reader)?;
+            }
+            KeyCode::Left => {
+                let mut path = self.ancestors(self.selected);
+                path.pop();
+                if let Some(parent) = path.last() {
+                    self.selected = *parent;
+                }
+            }
+            KeyCode::Right if self.rows[self.selected].expanded && self.enter_closes_group() => {
+                if self.rows.get(self.selected + 1).is_some_and(|r| r.depth > self.rows[self.selected].depth) {
+                    self.selected += 1;
+                }
+            }
+            KeyCode::Enter | KeyCode::Right => {
+                if self.rows[self.selected].node.kind == Kind::Container {
+                    self.container_open = Some(key == KeyCode::Right || !self.enter_closes_group());
+                    self.preview(reader)?;
+                } else if self.pending.is_none() && matches!(self.view, View::Message(_)) {
+                    self.preview(reader)?;
+                }
+            }
+            _ => (),
+        }
+        if self.selected != before { self.container_open = Some(true); self.preview(reader)?; }
+        Ok(())
+    }
+
+    pub fn receive(&mut self, reply: Reply, reader: &mut Reader) -> io::Result<()> {
+        let Some(work) = self.pending.take() else { return Ok(()) };
+        let index = match work {
+            Work::Preview(None) => return self.preview(reader),
+            Work::List(i) | Work::Save(i) | Work::Preview(Some(i)) => i,
+        };
+        match reply {
+            Reply::Listing { nodes, detail, .. } => {
+                let depth = self.rows[index].depth + 1;
+                if self.selected > index {
+                    self.selected += nodes.len();
+                }
+                self.rows[index].expanded = true;
+                self.rows[index].detail = Some(detail.clone());
+                self.rows.splice(index + 1..index + 1, Self::rows_at(nodes, depth));
+                self.view = View::Message(detail);
+            }
+            Reply::Plot { histogram, .. } => {
+                self.plot_revision += 1;
+                self.scales = Scales::default();
+                self.view = View::Plot(vec![histogram]);
+            }
+            Reply::Map { heatmap, .. } => {
+                self.plot_revision += 1;
+                self.scales = Scales::default();
+                self.view = View::Map(heatmap);
+            }
+            Reply::Saved { saved } => {
+                if let Some(dir) = std::path::Path::new(&saved).parent() { self.save_directory = dir.display().to_string(); }
+                self.notice = format!("Saved {saved}");
+            }
+            Reply::Error { error } if matches!(work, Work::Save(_)) => self.notice = error,
+            Reply::Error { error } => self.view = View::Message(error),
+        }
+        if index != self.selected || self.container_open.is_some() || (matches!(work, Work::Save(_)) && matches!(self.view, View::Message(_))) {
+            self.preview(reader)?;
+        }
+        Ok(())
+    }
+
+    pub fn scroll_into_view(&mut self, height: usize) {
+        self.offset = self.offset.min(self.selected).max((self.selected + 1).saturating_sub(height));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebin_history_preserves_edges_flow_variance_and_scales() {
+        let original = Histogram {
+            edges: vec![0., 1., 2., 4., 8., 9., 11., 15.], values: vec![1., -2., 3., 4., 5., 6., 7.],
+            sumw2: vec![1., 1., 4., 9., 16., 25., 36., 49., 9.], entries: 20., underflow: -1., overflow: 3., ..Default::default()
+        };
+        let mut app = Browser::new(vec![]);
+        app.view = View::Plot(vec![original.clone()]);
+        let group = [KeyCode::Char('r'), KeyCode::Char('2'), KeyCode::Enter];
+        for key in group { app.plot_key(key); }
+        let View::Plot(h) = &app.view else { panic!() };
+        assert_eq!(h[1].edges, [0., 2., 8., 11.]);
+        assert_eq!(h[1].values, [-1., 7., 11.]);
+        assert_eq!(h[1].sumw2, [1., 5., 25., 61., 58.]);
+        assert_eq!((h[1].underflow, h[1].overflow, h[1].entries), (-1., 10., 20.));
+        app.plot_key(KeyCode::Char('x'));
+        for key in group { app.plot_key(key); }
+        let View::Plot(h) = &app.view else { panic!() };
+        assert_eq!((h[2].values[0], h[2].overflow), (6., 21.));
+        app.plot_key(KeyCode::Char('u'));
+        let View::Plot(h) = &app.view else { panic!() };
+        assert_eq!(h.len(), 2);
+        for key in group { app.plot_key(key); }
+        app.plot_key(KeyCode::Char('U'));
+        let View::Plot(h) = &app.view else { panic!() };
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].values, original.values);
+        assert_eq!(h[0].edges, original.edges);
+        assert_eq!(h[0].sumw2, original.sumw2);
+        assert!(app.scales.x);
+        app.plot_key(KeyCode::Char('0'));
+        assert!(!app.scales.x);
+        assert!(original.rebin(0).is_err() && original.rebin(8).is_err());
+    }
+}

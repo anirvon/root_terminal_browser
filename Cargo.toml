@@ -1,0 +1,28 @@
+[package]
+name = "root-browser"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Browse ROOT histograms and trees in a Linux terminal"
+license = "MIT"
+repository = "https://github.com/anirvon/root_terminal_browser"
+readme = "README.md"
+keywords = ["root", "histogram", "cern", "terminal"]
+categories = ["command-line-utilities", "science", "visualization"]
+
+[workspace]
+members = ["crates/root-axis"]
+default-members = [".", "crates/root-axis"]
+
+[dependencies]
+crossterm = "0.28"
+mio = { version = "1", features = ["os-poll", "os-ext"] }
+root-axis = { version = "0.1.0", path = "crates/root-axis" }
+signal-hook = "0.3"
+signal-hook-mio = { version = "0.2", features = ["support-v1_0"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+unicode-width = "0.1"
+
+[profile.release]
+strip = "symbols"

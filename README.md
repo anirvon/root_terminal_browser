@@ -1,0 +1,183 @@
+# ROOT terminal browser
+
+Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane to open a directory or a TTree. The right pane displays 1D histograms as bar charts, 2D histograms as color maps, and distributions of numeric branches. The viewer reads `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D` and the corresponding `TH2` classes.
+
+## Build and run
+
+On Ubuntu or WSL2 Ubuntu, install the build tools, Python, and the font for terminal PNG files. The reader requires Python 3.8 or later. The release tests used Python 3.10.
+
+```sh
+sudo apt update
+sudo apt install -y build-essential python3 python3-venv curl fonts-dejavu-core
+```
+
+If you already have Rust 1.75 or later and Cargo, skip this step. Otherwise, install Rust and Cargo with rustup.
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+```
+
+After cloning the repository, enter its directory and run the build script.
+
+```sh
+cd root_terminal_browser
+python3 build.py
+```
+
+The default build supports browsing and terminal PNG export. It installs the packages from `requirements.txt` and builds a stripped release executable with Cargo. For ROOT canvas export, run `python3 build.py --with-root`. This option uses PyROOT if the environment can import it. Otherwise, it installs CERN's `ROOT` wheel. An existing PyROOT installation remains available after a default build. The older `--without-root` flag also selects the default build. [CERN ROOT installation options](https://root.cern/getroot/)
+
+On a Linux filesystem, the script uses `.venv`. If the checkout is on a Windows drive such as `/mnt/c`, the script installs the Python packages on the WSL Linux filesystem to speed up startup. Each checkout has its own environment under `~/.local/share/root-terminal-browser`, or under `$XDG_DATA_HOME/root-terminal-browser` if set. The `.root-browser-venv` link points to the environment used by the build. To update an older checkout, run the build script once.
+
+Open your ROOT file. The browser finds the project's Python environment automatically. The top line shows the browser version. You can also print it with `./target/release/root-browser --version`.
+
+```sh
+./target/release/root-browser "/path/to/data.root"
+```
+
+To try the browser, open the sample file included with the project. Open `spectra` to see the energy histogram and the 2D energy response map. Open `Events` to browse its two branches.
+
+```sh
+./target/release/root-browser examples/axis-demo.root
+```
+
+To generate a new copy, run `.root-browser-venv/bin/python examples/make_demo.py demo.root`.
+
+Cargo includes the Python reader in the executable. A binary in the project's `target/` directory finds the environment through `.root-browser-venv`, even when you start it from another directory. It also supports older checkouts that use `.venv`. A standalone copy uses `python3` from your `PATH`. To select an interpreter for either case, set `ROOT_BROWSER_PYTHON` to the full path of the Python executable.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| Up, Down | Move the selection. Selecting a histogram or a numeric branch displays it immediately. |
+| Right | Move to the first child of an open group. Reopen a closed group. |
+| Left | Close an open item, or move to its parent. |
+| Enter | Close or reopen the selected directory, tree, or split branch. Retry the selected plot after a read error. |
+| r | Rebin the displayed 1D histogram. Type the number of adjacent bins per group and press Enter. Press Esc to cancel. |
+| u, U | Press lowercase u to undo one rebin. Press uppercase U to restore the original bins. |
+| x, y, z | Toggle the selected axis between linear and base-10 log scales. On a 2D histogram, z controls the color scale. A 1D chart uses x and y. |
+| 0 | Set all axes of the displayed histogram to linear. This keeps the current binning. |
+| a | Set the width-to-height ratio of the histogram. Enter a ratio such as `4:3`, `1:1`, or `1.5`. Enter `auto` or leave the prompt empty to restore the default. Esc cancels. |
+| s | Save the terminal plot pane as a PNG. Press Tab in the prompt to select the ROOT canvas. Enter saves. Esc cancels. |
+| i | Show or hide the statistics box. The setting applies to subsequent plots and PNG exports. |
+| I | Show the complete file path, the ROOT version from the file header, and the current axis titles. Use Up and Down to scroll. Press Esc to return. |
+| Page Up, Page Down | Move one page. |
+| Home, End | Move to the first or last visible item in the tree. |
+| Shift + arrow keys | Scroll across or down the view when the terminal is small. |
+| q, Ctrl+C | Quit and return to the shell. |
+
+Use your terminal's usual font zoom shortcut. If fewer than 50 columns or 15 rows fit, scrollbars appear along the edges that need them. A block in reverse video marks your position on each track. Up and Down follow the selected row and keep your horizontal position, so you can browse successive plots. To inspect another part of the plot, hold Shift and press an arrow key, drag a scrollbar, or click its track to move one page. If both bars are visible, the mouse wheel scrolls vertically over the plot and horizontally over the bottom bar. A terminal PNG includes the full plot.
+
+The navigator opens a directory, TTree, or split branch when you select it. This includes the first row when you open a file. The selection stays on the group. Press Down to select the first child. If you close the group, it stays closed until you reopen it or select it again. You can use Left and Enter while a group loads. The browser applies your last choice when the listing arrives.
+
+The navigator uses up to two rows for the absolute file path. Press `I` to read the full path. The navigator also shows the ROOT version recorded in the header and each stored key with its cycle number, such as `energy;1`. A `+` marks a closed group. A `-` marks an open group. A `#` marks a histogram, a period marks a branch, and a `?` marks another object type. The `>` marker and reverse video identify the selected row. Each footer shortcut shows a bold key followed by its action. A vertical bar separates shortcuts. Color terminals also show the keys in blue or cyan.
+
+## Histogram display
+
+- For a stored 1D histogram, the horizontal scale uses the stored bin edges. The vertical scale shows the stored bin contents, including negative weights. The text below the plot gives the entry count and the underflow and overflow contents.
+- Each `#` fills part of a bar. If several bins occupy one terminal column, the column shows their largest positive and largest negative contents. A wider terminal can show more detail.
+- For a numeric branch, the reader scans the branch to find its finite range, then counts values in up to 50 equal-width bins. The last bin includes the upper limit. A constant branch uses one bin. Each element of a fixed-size or variable-size numeric array contributes one value. The text below the plot gives the number of tree entries, finite values, and skipped non-finite values.
+- Open a split branch to browse its children. Selecting a string or other unsupported leaf displays a message.
+
+The statistics box starts hidden. The highlighted control at the upper right reads `[i] Show stats`. Press `i` to open the box. The control then reads `[i] Hide stats`. The first row shows the entries, followed by the mean and standard deviation. A 2D histogram has separate X and Y statistics. For a branch, entries count the finite values that filled the histogram. Stored histograms use their saved ROOT statistics. If ROOT must reconstruct the moments, the viewer weights the regular bin centers by their contents. A short terminal shows fewer rows in the box. A 2D map needs at least six plot rows to display the box. The ROOT canvas has room for the full box. [ROOT statistics box reference](https://root.cern/doc/master/classTPaveStats.html)
+
+On a 2D histogram, the box goes in the corner where it covers the smallest area of filled bins. If two or more corners have the same score, the viewer tries the upper right first, then the upper left, lower left, and lower right. The terminal PNG uses the position on the screen. The ROOT canvas uses the same rule with its own box and axis dimensions. The X-axis title is centered below the plotted bins in both PNG formats.
+
+The default aspect ratio fits the available space. A custom ratio applies to the area between the axes and stays in effect as you browse or resize the terminal. The viewer fits whole terminal cells. If the terminal does not report cell dimensions, the viewer assumes that each cell is twice as tall as it is wide. Both PNG formats use the selected width-to-height ratio. The terminal PNG adds space around the plot pane as needed to keep all labels visible.
+
+### Rebin a 1D histogram
+
+Press `r`, type a positive integer, and press Enter. For example, a group size of 3 on a 10-bin TH1D gives three bins. The content of the tenth bin goes into overflow. Each new bin spans the original edges of its group. The viewer adds bin contents and stored variances within each group. Each rebin acts on the current bins. All changes apply to the display in memory. [ROOT Rebin reference](https://root.cern.ch/doc/v636/classTH1.html)
+
+### Read a 2D color map
+
+Select a 2D histogram to see its COLZ view. The horizontal and vertical axes use the stored bin edges. The vertical strip on the right shows the Z palette. Read its numeric labels beside the strip and its axis title below the X title. Each shade has an ASCII character from `.:-=+*#@`. If multiple bins occupy one terminal cell, the cell shows the largest visible bin content. Empty bins are blank on a nonnegative map. A signed linear map includes zeros.
+
+True-color terminals use Cividis, a dark-blue-to-yellow palette designed for readers with red–green color vision deficiency. The viewer uses an approximation on 256-color and basic color terminals. Monochrome terminals use the same characters and numeric legend. To select monochrome mode, run `NO_COLOR=1 ./target/release/root-browser FILE.root`. [Cividis design paper](https://arxiv.org/abs/1712.01662)
+
+### Use log scales
+
+Press `x` or `y` to change the corresponding scale. On a 2D histogram, press `z` to change how bin contents map to the palette. The axis title and units stay the same. A short log axis, such as 1 to 9 GeV, labels intermediate values at their logarithmic positions when space permits. A wider range uses powers of ten. If a tick scale factor or offset appears above the plot, apply it to the tick values to read the axis in its original units. On a coordinate axis that crosses or starts at zero, the log view starts at one tenth of the first positive edge.
+
+Log Y on a 1D chart and log Z on a color map show positive contents only. If the selected axis has no positive range, press its key again or press `0` to restore linear scales. Opening a histogram starts a new view with its original bins and linear axes.
+
+Numeric axes use the stored ROOT division settings. A positive division count uses optimized intervals. A negative count forces the specified divisions. Log axes use powers of ten and intermediate ticks. The viewer honors the stored extra-log-label and exponent settings. A `+` marks a major tick, a colon marks a secondary tick, and a period marks a tertiary tick. When ticks share a terminal cell, the major tick has priority. Widen or enlarge the terminal to see more labels. [ROOT axis reference](https://root.cern/doc/master/classTGaxis.html)
+
+### Save a PNG
+
+Press `s` while a histogram is visible. Choose one of the two outputs.
+
+- **Terminal plot pane** (default). Press Enter to save a file such as `energy-terminal.png`. The PNG captures the right pane as it appeared when you pressed `s`. It includes the histogram, axis titles, ticks, labels, palette, and visible statistics box. The image preserves the pane dimensions and terminal color mode. It uses DejaVu Sans Mono and light text on black.
+- **ROOT plot**. Press Tab, then Enter to save a file such as `energy.png`. PyROOT draws 1D histograms and branch histograms with `HIST`. It draws 2D histograms with `COLZ`. It uses the current bins, axis titles, log scales, and statistics box setting. When a positive bin reaches the upper limit of a linear 1D plot, the canvas adds the ROOT top margin (5% by default). Both outputs use the eight ROOT COLZ color levels.
+
+Both outputs start in your home directory. To select a different directory, type a path such as `~/plots` before you press Enter. The viewer creates the directory if necessary and remembers it until you quit. The status line shows the saved path. If a name already exists, the viewer adds a number, such as `energy-terminal-2.png`.
+
+## Resource use
+
+These measurements apply to version 0.1.0 on WSL2 Ubuntu 22.04.5 with a Core i7-14700F, Python 3.10.12, NumPy 2.2.6, and uproot 5.7.8. The test used the release executable, the project Python environment on the Linux filesystem, and a 104-column by 28-row terminal. A temporary 15.4 MiB ROOT file contained a 40-bin TH1D, a TTree with 16 baskets of 65,536 doubles, and a dense TH2D with 1,024 bins on each axis.
+
+| Operation | Elapsed time (ms) | Peak PSS (MiB) | CPU time (ms) | PSS at completion (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Start the viewer and expand the first directory | 170.0 | 50 | 160 | 50 |
+| Select the 40-bin TH1D | 2.5 | 50 | <10 | 50 |
+| Histogram the branch with 1,048,576 entries | 65.6 | 62 | 60 | 55 |
+| Select the dense TH2D | 60.0 | 72 | 60 | 63 |
+| Show the statistics box on the dense TH2D | 0.4 | 63 | <10 | 63 |
+| Save the TH1D as a terminal PNG | 44.4 | 59 | 40 | 59 |
+| Save the TH1D as a ROOT canvas PNG | 691.8 | 496 | 630 | 59 |
+
+Each table entry is the median of five runs. Elapsed time ends when the result appears in the terminal. Each export session used a fresh viewer and saved the terminal PNG first. The test kept the operating system file cache in place. CPU time includes all viewer threads and child processes. Its resolution was 10 ms. The median idle CPU time was zero ticks over ten 2-second observations.
+
+Memory is proportional set size (PSS) for the viewer and its child processes, rounded to the nearest MiB in the table. Linux divides each shared page among the processes that use it. Other running programs can therefore change the readings. The profiler reads PSS about every 20 ms and at completion. A shorter peak can fall between samples. At the first directory listing, the Rust process used 1.2 MiB of the 50 MiB total. The viewer and reader had five threads.
+
+The stripped release executable occupied 1.11 MiB on disk. In a separate installation test, a fresh default Python environment occupied 129.8 MiB in apparent size. Installing PyROOT with `--with-root` increased the same environment to 695.0 MiB. Both figures exclude the Rust build directory and the system Python installation.
+
+The reader sends stored histogram metadata as JSON. For 1D histograms, the bin edges, bin contents, and stored variances follow as little-endian doubles. For 2D histograms, the bin contents use this format. The terminal waits for keyboard input, a reader reply, or a signal. The viewer sets `OPENBLAS_NUM_THREADS=1` for the reader if the variable is unset. Set this variable before starting the viewer to select a different thread count.
+
+The reader keeps one container, such as the current TTree or directory, so that browsing its children reuses its metadata. It disables the uproot object and array caches and collects unused objects after each request. Returning to a plot can require another read. For a numeric branch, the reader keeps finite values for the bin count while the chunks fit in a 64 MiB budget. If they exceed the budget, it releases the chunks and reads the baskets again.
+
+### Repeat the measurements
+
+Run the profiler with the project Python interpreter on Linux. It starts the viewer in a pseudoterminal, sends keyboard input, and prints one JSON record for each operation. It creates the ROOT file and the PNG outputs in a temporary directory. Use `--exports` with a build that includes PyROOT.
+
+```sh
+"$(realpath .root-browser-venv)/bin/python" tools/profile_viewer.py --runs 5 --exports > target/profile.jsonl
+```
+
+## Release tests
+
+Run the tests on Linux or WSL2 Ubuntu. Run `python3 build.py --with-root` first to enable both PNG export tests. Install the test tools with `sudo apt install make tmux util-linux valgrind`. Use a temporary directory on the Linux filesystem, such as `/tmp`. The file audit uses Linux file notifications. The terminal tests start private tmux sessions and use a temporary home directory.
+
+To run all checks before a release, use `make release-tests`. To see the available command without running tests, use `make help`. The terminal targets build the release executable from the current source. The test tools use the Python environment from `build.py`.
+
+| Command | What the test checks |
+| --- | --- |
+| `make unit` | Rust unit tests and Python reader tests for ROOT keys, bins, statistics, and tree branches. |
+| `make terminal` | Keyboard controls, color modes, branch selection, terminal restoration, and both PNG outputs. |
+| `make layout` | Cell positions of axes, tick labels, the palette, statistics boxes, and controls. The matrix covers TH1D and TH2D, all log-axis combinations, three aspect settings, four color modes, and six terminal sizes. Additional cases check long labels, wide characters, prompts during resize, and scrolling at 24×8 and 12×4. |
+| `make integrity` | Input file integrity during navigation, rebinning, changes to the view, export, an export error, normal exit, Ctrl+C, and a failed open. The test uses writable and read-only files and opens them through a symbolic link. |
+| `make fuzz` | Random bin contents, edges, rebin factors, axis settings, and plot dimensions in Rust. The Python reader receives random bytes, truncated and mutated ROOT files, and valid and invalid object paths. Each reader process has limits on time, memory, and output size. |
+| `make monkey` | A random sequence of keystrokes, text, mouse reports, and resizes. The viewer must respond to controls after the sequence and restore the terminal on exit. |
+| `make memory` | Valgrind checks the native viewer during the input integrity sessions. An invalid memory access or a definite or indirect leak fails the test. |
+
+The input audit runs in the test process. It watches the input inode for changes and write access that ends with a close. It also watches the directory entry for removal or replacement. At the end it compares SHA-256, file identity, size, permissions, ownership, link count, and modification and change times. A read can update the access time, so the audit excludes it. Normal viewer sessions have no file watch or checksum calculation.
+
+The default seed is 1729. A fuzz run uses 10,000 Rust cases and 100 mutated files. A monkey session sends 1,000 events. For a longer run or a different sequence, set the counts and seed.
+
+```sh
+make fuzz SEED=731 CASES=50000 FILES=500
+make monkey SEED=731 STEPS=10000
+```
+
+On a Rust failure, use the reported case seed with `make fuzz-render SEED=<case-seed> CASES=1`. A reader or monkey failure saves its input under `test-artifacts/` and prints the directory name. To replay a saved case, substitute its path in the applicable command.
+
+```sh
+.root-browser-venv/bin/python tests/fuzz_reader.py --replay test-artifacts/reader-731-EXAMPLE
+.root-browser-venv/bin/python tests/terminal_monkey.py --replay test-artifacts/monkey-731-EXAMPLE/trace.json
+```
+
+Git excludes the build directory, local Python environments, failure artifacts, and ROOT or PNG files generated in the project root. The tests create their ROOT fixtures from source.
+
+## License
+
+The browser application uses the [MIT License](LICENSE). The bundled `root-axis` library uses the [GNU Lesser General Public License, version 2.1 or later](crates/root-axis/LICENSE). See [Third-party notices](THIRD_PARTY_NOTICES.md) for the axis code, the Cividis palette, and binary distribution.

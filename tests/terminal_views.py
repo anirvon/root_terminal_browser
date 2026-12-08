@@ -1,0 +1,499 @@
+"""Exercise the release executable in an isolated tmux session on Linux."""
+
+from contextlib import contextmanager
+from pathlib import Path
+import os
+import re
+import shutil
+import signal
+import site
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+from input_integrity import unchanged_input
+
+
+if not __debug__:
+    raise RuntimeError("Run the release tests with Python assertions enabled.")
+
+PROJECT = Path(__file__).resolve().parents[1]
+MODES = {"truecolor": ["TERM=xterm-256color", "COLORTERM=truecolor"], "indexed": ["TERM=xterm-256color"],
+         "basic": ["TERM=xterm"], "monochrome": ["TERM=xterm-256color", "NO_COLOR=1"]}
+
+
+def make_fixture(path):
+    import numpy as np
+    import uproot
+
+    with uproot.recreate(path) as root:
+        root["first"] = (np.array([1., 3., 5., 7., 9.]), np.arange(1., 7.))
+        root["response"] = (np.arange(24.).reshape(6, 4), np.arange(1., 8.), np.array([0., 1., 2., 4., 8.]))
+        tree = root.mktree("events", {"energy": "float64", "channel": "int32"})
+        tree.extend({"energy": np.arange(50.), "channel": np.arange(50, dtype=np.int32)})
+        root["negative"] = (-np.arange(24.).reshape(6, 4), np.arange(7.), np.arange(5.))
+        root["spectra/energy"] = (np.array([3., 4.]), np.arange(3.))
+        root["partial"] = (np.array([[7.5]]), np.array([2.2, 2.8]), np.array([3.1, 3.6]))
+
+
+class Terminal:
+    def __init__(self, socket):
+        self.command = ["tmux", "-S", str(socket), "-f", "/dev/null"]
+
+    def tmux(self, *args, check=True):
+        return subprocess.run([*self.command, *args], check=check, text=True, capture_output=True, timeout=15).stdout
+
+    def wait_for(self, *labels, absent=(), timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            frame = self.tmux("capture-pane", "-p")
+            if all(text in frame for text in labels) and all(text not in frame for text in absent):
+                return frame
+            time.sleep(0.04)
+        raise AssertionError((labels, absent, frame))
+
+    def keys(self, *args):
+        self.tmux("send-keys", *args)
+
+    def set_scales(self, *keys):
+        # Pass through file info to wait until the viewer has handled every toggle.
+        self.keys(*keys, "I")
+        self.wait_for("Header version")
+        self.keys("I")
+        return self.wait_for("Arrows browse", absent=("Header version", " log10 "))
+
+
+def run_in_pane(binary, path, result):
+    initial = termios.tcgetattr(sys.stdin)
+    command = [binary, path]
+    if os.environ.get("ROOT_BROWSER_TEST_VALGRIND") == "1":
+        command = ["valgrind", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect", "--error-exitcode=97",
+                   f"--log-file={result}.valgrind", *command]
+    with subprocess.Popen(command) as viewer:
+        # tmux closes the pane on a failed test. Reap this runner's own viewer even if it has stopped responding.
+        def hangup(signum, frame):
+            raise SystemExit(1)
+
+        signal.signal(signal.SIGHUP, hangup)
+        try:
+            Path(result).with_suffix(".pid").write_text(str(viewer.pid))
+            status = viewer.wait()
+        finally:
+            if viewer.poll() is None:
+                viewer.terminate()
+                try:
+                    viewer.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    viewer.kill()
+                    viewer.wait()
+    report = Path(result).with_suffix(".tmp")
+    report.write_text(f"exit={status} tty_restored={termios.tcgetattr(sys.stdin) == initial}")
+    report.replace(result)
+
+
+def plot_pane(frame, columns):
+    left = max(18, min(columns // 3, 50)) + 1
+    return "\n".join(line[left:].rstrip() for line in frame.splitlines()[2:-2]).rstrip()
+
+
+def check_x_title(frame, columns):
+    lines = plot_pane(frame, columns).splitlines()
+    row = next(i for i, line in enumerate(lines) if line.lstrip().startswith("x "))
+    ticks = re.search(r" (\+[+:.-]+)$", lines[row - 2])
+    title = re.fullmatch(r" *(x .*)", lines[row])
+    assert ticks and title, lines[row - 2:row + 1]
+    assert abs(ticks.start(1) + ticks.end(1) - title.start(1) - title.end(1)) <= 1, (ticks.string, title.string)
+    top = row - 2
+    spine = ticks.start(1)
+    while top > 0 and lines[top - 1][spine:spine + 1] in {"|", "+", ":", "."}:
+        top -= 1
+    return ticks.end(1) - spine - 1, row - 2 - top
+
+
+def check_aspect(terminal, folder):
+    from PIL import Image
+
+    default = terminal.wait_for("5 bins", "Underflow")
+    terminal.keys("a")
+    terminal.wait_for("Aspect W:H or auto")
+    terminal.keys("1:1", "Enter")
+    square = terminal.wait_for("5 bins", absent=("Aspect W:H",))
+    width, height = check_x_title(square, 104)
+    assert width == 2 * height  # tmux supplies no pixel size. The viewer uses 1:2 cells.
+    terminal.keys("Down")
+    frame = terminal.wait_for("6x4 bins", "COLZ  response")
+    width, height = check_x_title(frame, 104)
+    assert width == 2 * height
+    dest = folder / "aspect"
+    terminal.keys("s")
+    terminal.tmux("send-keys", "-l", str(dest))
+    terminal.keys("Enter")
+    terminal.wait_for("Saved ", "response-terminal.png")
+    terminal.keys("s", "Tab", "Enter")
+    terminal.wait_for("Saved ", str(dest / "response.png"), timeout=90)
+    for name in ["response-terminal.png", "response.png"]:
+        with Image.open(dest / name) as image:
+            assert image.width == image.height, image.size
+            if "terminal" in name:
+                assert image.info["Description"].rstrip() == plot_pane(frame, 104)
+    terminal.keys("a", "0:1", "Enter")
+    terminal.wait_for("Use a positive aspect ratio")
+    terminal.keys("a")
+    terminal.wait_for("[1.000]")
+    terminal.keys("Escape")
+    terminal.wait_for("6x4 bins", absent=("Aspect W:H",))
+    terminal.keys("a", "16:9", "Enter")
+    terminal.tmux("resize-window", "-x", "94", "-y", "30")
+    frame = terminal.wait_for("-" * 31 + "+" + "-" * 62, "COLZ  response", "6x4 bins", absent=("Aspect W:H",))
+    width, height = check_x_title(frame, 94)
+    assert abs(width * 0.5 - height * 16 / 9) <= 1
+    for keys, name in [(("s", "Enter"), "response-terminal-2.png"), (("s", "Tab", "Enter"), "response-2.png")]:
+        terminal.keys(*keys)
+        terminal.wait_for("Saved ", str(dest / name), timeout=90)
+        with Image.open(dest / name) as image:
+            assert image.width * 9 == image.height * 16
+    terminal.keys("a", "auto", "Enter", "Home")
+    terminal.tmux("resize-window", "-x", "104", "-y", "28")
+    frame = terminal.wait_for("-" * 34 + "+" + "-" * 69, "5 bins", "Underflow")
+    assert check_x_title(frame, 104) == check_x_title(default, 104)
+
+
+def check_contour_boundaries(folder):
+    import numpy as np
+    import uproot
+    from PIL import Image
+
+    path = folder / "contours.root"
+    fractions = np.array([0., .1, .1249, .125, .126, .2499, .25, .5, .875, 1.])
+    palette = [(0, 34, 78), (33, 59, 110), (76, 85, 108), (108, 110, 114), (142, 137, 120), (177, 165, 112), (217, 197, 92), (254, 232, 56)]
+    with uproot.recreate(path) as root:
+        for name, values in [("linear", 1 + 100 * fractions), ("logarithmic", 10 ** (2 * fractions))]:
+            root[name] = values[:, None], np.arange(len(values) + 1.), np.array([1., 2.])
+    with viewer_session(folder, path) as terminal:
+        for name in ("linear", "logarithmic"):
+            if name == "logarithmic":
+                terminal.keys("Down")
+                terminal.wait_for("COLZ  logarithmic")
+                terminal.set_scales("z")
+            frame = plot_pane(terminal.wait_for("10x1 bins", "COLZ  " + name), 104).splitlines()
+            title = next(i for i, line in enumerate(frame) if line.strip() == "x  X")
+            baseline = re.search(r" (\+[+:.-]+)$", frame[title - 2])
+            left, right = baseline.start(1) + 1, baseline.end(1)
+            terminal.keys("s", "Tab", "Enter")
+            terminal.wait_for("Saved ", name + ".png")
+            with Image.open(folder / (name + ".png")) as image:
+                pixels = image.convert("RGB")
+                for i in range(len(fractions)):
+                    center = (i + 0.5) / len(fractions)
+                    glyph = frame[title - 3][left + int(center * (right - left))]
+                    color = pixels.getpixel((int((0.10 + center * 0.74) * pixels.width), pixels.height // 2))
+                    assert palette.index(color) == ".:-=+*#@".index(glyph), (name, fractions[i], glyph, color)
+
+
+def check_palette(terminal, mode, folder):
+    import numpy as np
+    from PIL import Image
+
+    terminal.keys("Down")
+    frame = terminal.wait_for("COLZ  response", "6x4 bins", "z  Bin content")
+    border_row = next(i for i, line in enumerate(frame.splitlines()) if re.search(r"\+-{6,}\+", line[35:]))
+    assert re.search(r"\|\s*Entries\s+276\s*\|", frame.splitlines()[border_row + 1])
+    assert all(glyph * 2 in frame for glyph in ".:-=+*#@"), frame
+    colored = terminal.tmux("capture-pane", "-p", "-e")
+    if mode == "truecolor":
+        assert "48;2;" in colored and "38;2;82;135;153" in colored
+    elif mode == "indexed":
+        assert "48;5;" in colored and "48;2;" not in colored
+    elif mode == "basic":
+        assert re.search(r"(?:\x1b\[|;)44[;m]", colored) and "48;" not in colored
+    else:
+        assert not re.search(r"(?:\x1b\[|;)(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])[;m]", colored), repr(colored)
+    frame = terminal.set_scales("x", "y", "z")
+    assert all(label in frame for label in ("x  X", "y  Y", "z  Bin content", "Std Dev x", "Std Dev y"))
+    plot = plot_pane(frame, 104).splitlines()
+    title_row = next(i for i, line in enumerate(plot) if line.strip() == "x  X")
+    labels = plot[title_row - 1]
+    assert labels.split() == list("1234567")
+    first, last = labels.index("1"), labels.index("7")
+    for value in range(1, 8):
+        cell = first + round(np.log(value) / np.log(7) * (last - first))
+        assert labels[cell] == str(value) and plot[title_row - 2][cell] == "+"
+    check_x_title(frame, 104)
+    terminal.keys("s")
+    terminal.wait_for("Terminal PNG directory", "Tab ROOT plot")
+    directory = folder / mode
+    terminal.tmux("send-keys", "-l", str(directory))
+    terminal.tmux("resize-window", "-x", "50", "-y", "15")
+    terminal.wait_for("Tab ROOT plot", absent=("[TH2D]",))
+    terminal.keys("Enter")
+    terminal.wait_for("Saved ", absent=("Tab ROOT plot",))
+    # A long destination may be clipped in the small terminal. Restore its width to check the status.
+    terminal.tmux("resize-window", "-x", "104", "-y", "28")
+    terminal.wait_for("Saved ", "response-terminal.png")
+    with Image.open(directory / "response-terminal.png") as image:
+        assert image.info["Description"].rstrip() == plot_pane(frame, 104)
+        assert image.width % 69 == 0 and image.height % 24 == 0
+        assert "Objects" not in image.info["Description"] and "Arrows browse" not in image.info["Description"]
+        pixels = np.array(image.convert("RGB"))
+        if mode == "monochrome":
+            assert np.array_equal(pixels[:, :, 0], pixels[:, :, 1]) and np.array_equal(pixels[:, :, 1], pixels[:, :, 2])
+        elif mode == "truecolor":
+            for color in ([0, 34, 78], [254, 232, 56]):
+                assert (pixels == color).all(axis=2).sum() > 100
+    terminal.tmux("resize-window", "-x", "50", "-y", "15")
+    terminal.wait_for("x  X", "y  Y", "z  Bin content", "6x4 bins", absent=("[TH2D]",))
+    terminal.set_scales("0")
+
+
+@contextmanager
+def viewer_session(folder, path, mode="truecolor", quit_key="q"):
+    terminal = Terminal(folder / (mode + ".sock"))
+    result = folder / (mode + ".exit")
+    result.unlink(missing_ok=True)
+    settings = MODES[mode]
+    # Resolve the environment directory. The executable itself can be a symlink to the system Python.
+    executable = Path(sys.executable)
+    python = executable.parent.resolve() / executable.name
+    pythonpath = os.environ.get("PYTHONPATH", "")
+    if site.ENABLE_USER_SITE:
+        pythonpath = os.pathsep.join([site.getusersitepackages(), pythonpath])
+    if mode == "monochrome" and (PROJECT / ".venv/bin/python").is_file():
+        # The checkout must find its own interpreter from a data directory, even without python3 on PATH.
+        settings = [*settings, "ROOT_BROWSER_PYTHON=", "VIRTUAL_ENV=", "PATH="]
+    with unchanged_input(path):
+        try:
+            terminal.tmux("new-session", "-d", "-c", str(folder), "-x", "104", "-y", "28", "env", "-u", "NO_COLOR", "-u", "COLORTERM",
+                          f"HOME={folder}", f"PYTHONPATH={pythonpath}", f"ROOT_BROWSER_PYTHON={python}", *settings, str(python),
+                          str(Path(__file__).resolve()), "--in-pane", str(PROJECT / "target/release/root-browser"), str(path), str(result))
+            terminal.tmux("set", "-g", "status", "off")
+            yield terminal
+            if isinstance(quit_key, signal.Signals):
+                os.kill(int(result.with_suffix(".pid").read_text()), quit_key)
+            else:
+                terminal.keys(quit_key)
+            deadline = time.monotonic() + 8
+            while not result.is_file() and time.monotonic() < deadline:
+                time.sleep(0.04)
+            assert result.is_file(), f"The viewer did not exit on {quit_key} in {mode} mode."
+            assert result.read_text() == "exit=0 tty_restored=True", (mode, result.read_text())
+        except Exception:
+            if result.is_file():
+                print(result.read_text(), file=sys.stderr)
+            log = Path(str(result) + ".valgrind")
+            if log.is_file():
+                print(log.read_text(), file=sys.stderr)
+            print(terminal.tmux("capture-pane", "-p", check=False), file=sys.stderr)
+            raise
+        finally:
+            terminal.tmux("kill-server", check=False)
+
+
+def check(folder, path, mode):
+    import pyte
+
+    with viewer_session(folder, path, mode) as terminal:
+        first = terminal.wait_for("5 bins", "Underflow", "ROOT 6.", timeout=60)
+        check_x_title(first, 104)
+        banner = subprocess.check_output([PROJECT / "target/release/root-browser", "--version"], text=True).strip()
+        assert re.fullmatch(r"ROOT browser v\d+\.\d+\.\d+(?:[-+][\w.+-]+)?", banner)
+        header = first.splitlines()[0]
+        assert header.lstrip().startswith(banner) and header.rstrip().endswith("[i] Show stats") and "Std Dev" not in first
+        styled_header = terminal.tmux("capture-pane", "-p", "-e").splitlines()[0]
+        header_cells = pyte.Screen(104, 1)
+        pyte.Stream(header_cells).feed(styled_header)
+        shortcut = header_cells.buffer[0][header.index("[i]")]
+        assert shortcut.bold and (mode == "monochrome" or shortcut.fg != "default"), repr(styled_header)
+        assert str(path) in "".join(line[:34].strip() for line in first.splitlines())
+        if mode == "truecolor":
+            from PIL import Image
+            terminal.keys("s", "Enter")
+            terminal.wait_for("Saved ", "first-terminal.png")
+            with Image.open(folder / "first-terminal.png") as image:
+                assert image.info["Description"].rstrip() == plot_pane(first, 104)
+        terminal.keys("i")
+        terminal.wait_for("[i] Hide stats", "Mean", "Std Dev")
+        if mode == "truecolor":
+            check_controls(terminal, folder, path)
+            check_aspect(terminal, folder)
+        check_palette(terminal, mode, folder)
+
+
+def check_controls(terminal, folder, path):
+    import numpy as np
+    from PIL import Image
+
+    keys, wait_for, tmux = terminal.keys, terminal.wait_for, terminal.tmux
+    destination = folder / "quiet plots"
+    original = wait_for("5 bins", "Underflow")
+    keys("C-q", "M-q", "C-s", "C-z", "M-x", "r", "q", "3")
+    wait_for("Rebin group size: 3_")
+    keys("Escape")
+    assert wait_for("Arrows browse", absent=("Rebin group size",)) == original
+    keys("r", "0", "Enter")
+    wait_for("Use a group size", "5 bins")
+    keys("r", "3")
+    wait_for("Rebin group size: 3")
+    keys("Escape")
+    wait_for("5 bins", "Arrows browse", absent=("Rebin group size",))
+    keys("r", "2", "Enter", "y", "s", "Tab", "Enter")
+    wait_for("Saved ", "first.png", "2 bins", "Overflow 9", timeout=90)
+    keys("r", "2", "Enter")
+    wait_for("1 bin   Entries", "Overflow 9")
+    keys("u")
+    wait_for("2 bins", "Overflow 9")
+    keys("x", "U")
+    wait_for("5 bins", "Overflow 0", "x  first", "y  Bin content")
+    terminal.set_scales("0")
+    keys("Down")
+    wait_for("COLZ  response", "6x4 bins", "z  Bin content")
+    terminal.set_scales("x", "y", "z")
+    keys("s", "Tab")
+    tmux("send-keys", "-l", str(destination))
+    keys("Enter")
+    wait_for("Saved ", "response.png", timeout=90)
+    keys("i")
+    wait_for("6x4 bins", absent=("Std Dev x",))
+    keys("s", "Tab", "Enter")
+    wait_for("response-2.png", timeout=90)
+    for saved in [folder / "first.png", destination / "response.png", destination / "response-2.png"]:
+        with Image.open(saved) as image:
+            assert image.format == "PNG" and image.width > 1000
+            assert image.info["Description"] == ("2 bins   Entries 25   Underflow 0   Overflow 9" if saved.stem == "first"
+                                                 else "6 × 4 bins   Entries 276")
+            pixels = np.array(image.convert("RGB"))
+            assert (pixels < 150).any(axis=2).sum() > 5000
+    with Image.open(destination / "response.png") as shown, Image.open(destination / "response-2.png") as hidden:
+        changes = np.any(np.asarray(shown) != np.asarray(hidden), axis=2)
+        # The zero bin in the lower left occupies the most empty space on these logarithmic axes.
+        assert changes[shown.height // 2:, :shown.width // 2].any()
+        assert not changes[:shown.height // 2].any() and not changes[:, shown.width // 2:].any()
+    keys("s")
+    tmux("send-keys", "-l", str(path))
+    keys("Enter")
+    wait_for("File exists", "COLZ  response")
+    keys("s")
+    wait_for("PNG directory")
+    keys("Escape")
+    wait_for("Arrows browse")
+    keys("Down")
+    wait_for("> - events;1", "50 entries, 2 branches", ". energy", ". channel")
+    keys("Down", "Down", "Up", "Down")
+    wait_for("events;1/channel", "Values 50")
+    wait_for("Values 50", absent=("Std Dev",))
+    keys("s", "Tab", "Enter")
+    wait_for("Saved ", "channel.png", timeout=90)
+    with Image.open(destination / "channel.png") as image:
+        assert image.info["Title"] == "channel" and "Finite 50   Non-finite 0" in image.info["Description"]
+    branch_frame = terminal.set_scales("y")
+    assert "Values 50" in branch_frame
+    check_x_title(branch_frame, 104)
+    keys("s", "Enter")
+    wait_for("Saved ", "channel-terminal.png")
+    with Image.open(destination / "channel-terminal.png") as image:
+        assert image.info["Description"].rstrip() == plot_pane(branch_frame, 104)
+        assert "Std Dev" not in image.info["Description"]
+    keys("i")
+    wait_for("Std Dev", "Mean")
+    keys("s", "Enter")
+    wait_for("channel-terminal-2.png")
+    with Image.open(destination / "channel-terminal-2.png") as image:
+        assert "Std Dev" in image.info["Description"]
+    keys("Left", "Left")
+    wait_for("> + events;1", absent=(". channel",))
+    keys("Down")
+    wait_for("COLZ  negative", "6x4 bins")
+    keys("z")
+    wait_for("Log Z needs positive bins")
+    keys("0")
+    wait_for("COLZ  negative", "6x4 bins", absent=("Log Z needs",))
+    keys("Down")
+    wait_for("> - spectra;1", "1 object", "# energy;1")
+    keys("Enter")
+    wait_for("> + spectra;1", absent=("# energy;1",))
+    keys("Up")
+    wait_for("COLZ  negative")
+    keys("Down")
+    wait_for("> - spectra;1", "# energy;1")
+    keys("Right")
+    wait_for("spectra;1/energy;1", "2 bins   Entries 7")
+    keys("Left", "Left")
+    wait_for("> + spectra;1", absent=("# energy;1",))
+    keys("End")
+    wait_for("COLZ  partial")
+    keys("x", "y", "z", "s", "Tab", "Enter")
+    wait_for("partial.png", "x  X", timeout=90)
+    with Image.open(destination / "partial.png") as image:
+        assert image.info["Title"] == "partial"
+    keys("Home")
+    wait_for("5 bins", "Overflow 0")
+    keys("Down")
+    wait_for("6x4 bins")
+    tmux("resize-window", "-x", "50", "-y", "15")
+    check_x_title(wait_for("y  Y", "x  X", "z  Bin content", "6x4 bins", absent=("[TH2D]",)), 50)
+    tmux("resize-window", "-x", "40", "-y", "10")
+    wait_for("Shift+arrows pan", "> # response;1", "COLZ  response")
+    tmux("resize-window", "-x", "104", "-y", "28")
+    wait_for("COLZ  response", "6x4 bins", "Arrows browse")
+    keys("I")
+    wait_for("Header version", "selection and export.ROOT")
+    keys("Escape")
+    wait_for("Arrows browse")
+    keys("Home")
+    wait_for("5 bins", "Overflow 0")
+
+
+def check_startup_directory(folder):
+    sample = folder / "axis-demo.root"
+    shutil.copyfile(PROJECT / "examples/axis-demo.root", sample)
+    with viewer_session(folder, sample) as terminal:
+        terminal.tmux("resize-window", "-x", "80", "-y", "24")
+        frame = terminal.wait_for("--------------------------+", "> - spectra;1", "2 objects", "# energy;1")
+        if len(str(folder)) + 1 <= 24 < len(str(sample)):
+            lines = frame.splitlines()
+            assert lines[3][:26].strip() == str(folder) + "/" and lines[4][:26].strip() == sample.name, frame
+        terminal.keys("Left")
+        terminal.wait_for("> + spectra;1", absent=("# energy;1",))
+        terminal.keys("I")
+        terminal.wait_for("Header version")
+        terminal.keys("Escape")
+        terminal.wait_for("> + spectra;1", absent=("# energy;1",))
+        viewer = int((folder / "truecolor.pid").read_text())
+        reader, = map(int, Path(f"/proc/{viewer}/task/{viewer}/children").read_text().split())
+        for finish_open in (False, True):
+            # Hold the reply so every key acts on the same outstanding listing, even on a fast filesystem.
+            os.kill(reader, signal.SIGSTOP)
+            try:
+                terminal.keys("Enter")
+                terminal.wait_for("Reading ROOT data...", "Enter close")
+                terminal.keys("Left")
+                terminal.wait_for("Reading ROOT data...", "Enter open")
+                terminal.keys("Enter")
+                terminal.wait_for("Reading ROOT data...", "Enter close")
+                if not finish_open:
+                    terminal.keys("Enter")
+                    terminal.wait_for("Reading ROOT data...", "Enter open")
+            finally:
+                os.kill(reader, signal.SIGCONT)
+            if finish_open:
+                terminal.wait_for("> - spectra;1", "# energy;1", "Enter close")
+            else:
+                terminal.wait_for("> + spectra;1", "Enter open", absent=("Reading ROOT data...", "# energy;1"))
+        terminal.keys("Down")
+        terminal.wait_for("40 bins")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--in-pane"]:
+        run_in_pane(*sys.argv[2:])
+    else:
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            path = folder / "selection and export.ROOT"
+            make_fixture(path)
+            for mode in MODES:
+                check(folder, path, mode)
+                print(f"{mode} passed")
+            check_contour_boundaries(folder)
+            check_startup_directory(folder)

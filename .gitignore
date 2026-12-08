@@ -1,0 +1,25 @@
+# Cargo build output
+/target/
+
+# Local Python environments and bytecode
+/.venv
+/.root-browser-venv
+__pycache__/
+*.py[co]
+
+# Local benchmark results and test output
+/review.md
+/profile.jsonl
+/profile-*.jsonl
+/*.log
+/test-artifacts/
+*.exit.valgrind
+
+# Sample data, plot exports, and temporary PNG files
+/*.[rR][oO][oO][tT]
+/*.png
+.root-browser-*.tmp
+
+# Linux core dumps
+/core
+/core.[0-9]*

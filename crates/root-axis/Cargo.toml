@@ -1,0 +1,11 @@
+[package]
+name = "root-axis"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Numeric axis divisions for the ROOT terminal browser"
+license = "LGPL-2.1-or-later"
+repository = "https://github.com/anirvon/root_terminal_browser"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

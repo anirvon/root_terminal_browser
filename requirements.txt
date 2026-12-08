@@ -1,0 +1,5 @@
+uproot>=5.2,<6
+awkward>=2.5,<3
+numpy>=1.23
+Pillow>=9.2
+pyte>=0.8.2,<0.9
