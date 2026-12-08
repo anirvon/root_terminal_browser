@@ -4,21 +4,17 @@ Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane t
 
 ## Build and run
 
-### 1. Install the tools
+### 1. Check the build tools
 
-Run these commands in an Ubuntu or WSL2 Ubuntu terminal. If you already have the tools, go to [step 2](#2-clone-build-and-open-the-sample-file).
+Build the browser in your own account on Linux or WSL2 Ubuntu. Use a directory where you can write files. The source build needs Git, Python 3.8 or later, Rust 1.75 or later, Cargo, and a C compiler and linker. On a cluster, load the site's compiler module if needed.
 
-```sh
-sudo apt update
-sudo apt install -y git build-essential python3 python3-venv curl fonts-dejavu-core
-```
-
-The build requires Python 3.8 or later, Rust 1.75 or later, and Cargo. If you need Rust or Cargo, run these commands and accept the default installation.
+If you need Rust and Cargo, install the minimal Rust toolchain in your account.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-. "$HOME/.cargo/env"
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 ```
+
+The build script looks for Cargo on `PATH`, then in `$CARGO_HOME/bin` (default `~/.cargo/bin`). If your shell selects an older system Cargo, run `. "$HOME/.cargo/env"` before the build.
 
 ### 2. Clone, build, and open the sample file
 
@@ -50,6 +46,10 @@ root-browser "/path/to/data.root"
 ```
 
 ### Build options and Python environment
+
+If the build stopped with an `ensurepip` error, keep the partial `.venv` and run the updated `python3 build.py` again. You can do this without `sudo`, `python3-venv`, or `python3-pip`.
+
+The script reuses a working project environment. To create one, it uses Python's `venv` and `ensurepip`, or an installed `virtualenv`. If these tools are missing, it downloads a fixed version of PyPA's standalone `virtualenv` and checks its SHA-256 digest before use. For a first build on a host with restricted network access, provide one of the local environment tools and access to the required Python packages and Cargo crates.
 
 The default build installs the packages in `requirements.txt` and builds the release executable. It supports browsing and terminal PNG export. To also export ROOT canvases, run `python3 build.py --with-root` from the project directory. This command uses PyROOT if the project environment can import it. Otherwise, it installs CERN's `ROOT` wheel. The default build keeps an existing PyROOT installation. The older `--without-root` flag selects the default build. [CERN ROOT installation options](https://root.cern/getroot/)
 
@@ -123,6 +123,8 @@ Press `s` while a histogram is visible. Choose one of the two outputs.
 
 - **Terminal plot pane** (default). Press Enter to save a file such as `energy-terminal.png`. The PNG captures the right pane as it appeared when you pressed `s`. It includes the histogram, axis titles, ticks, labels, palette, and visible statistics box. The image preserves the pane dimensions and terminal color mode. It uses DejaVu Sans Mono and light text on black.
 - **ROOT plot**. Press Tab, then Enter to save a file such as `energy.png`. PyROOT draws 1D histograms and branch histograms with `HIST`. It draws 2D histograms with `COLZ`. It uses the current bins, axis titles, log scales, and statistics box setting. When a positive bin reaches the upper limit of a linear 1D plot, the canvas adds the ROOT top margin (5% by default). Both outputs use the eight ROOT COLZ color levels.
+
+If terminal PNG export reports a missing font, copy `DejaVuSansMono.ttf` and `DejaVuSansMono-Bold.ttf` into `~/.local/share/fonts/`. On Ubuntu, the `fonts-dejavu-core` package contains both files. To use this directory with older versions of Pillow, set `export XDG_DATA_DIRS="$HOME/.local/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"` before you start the viewer.
 
 Both outputs start in your home directory. To select a different directory, type a path such as `~/plots` before you press Enter. The viewer creates the directory if necessary and remembers it until you quit. The status line shows the saved path. If a name already exists, the viewer adds a number, such as `energy-terminal-2.png`.
 

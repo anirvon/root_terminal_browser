@@ -34,7 +34,7 @@ def terminal_image(frame):
         regular = ImageFont.truetype("DejaVuSansMono.ttf", 16)
         bold = ImageFont.truetype("DejaVuSansMono-Bold.ttf", 16)
     except OSError as error:
-        raise ValueError("Terminal PNG export needs DejaVu Sans Mono. On Ubuntu install fonts-dejavu-core.") from error
+        raise ValueError("Terminal PNG export needs DejaVu Sans Mono (regular and bold). See README.md to install the fonts in your account.") from error
     width = round(regular.getlength("M"))
     ascent, descent = regular.getmetrics()
     height = ascent + descent + 1
