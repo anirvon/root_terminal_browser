@@ -10,7 +10,7 @@ from terminal_views import MODES, PROJECT, make_fixture, viewer_session
 
 
 KEYS = ("Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown", "Enter", "Escape", "Tab", "BSpace",
-        "x", "y", "z", "0", "a", "i", "I", "r", "u", "U", "s", "F1", "F9", "Space")
+        "x", "y", "z", "0", "a", "i", "I", "r", "u", "U", "s", "p", "P", "F1", "F9", "Space")
 # Exclude the quit key and path components that could leave the test directory.
 TEXT = "abcdefghijklmnoprstuvwxyz0123456789:-Δ測"
 

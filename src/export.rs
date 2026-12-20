@@ -1,4 +1,5 @@
 use crate::browser::{Browser, StatsBox, View};
+use crate::live::Operation;
 use crate::plot::Axis;
 use crate::reader::{Graph, Heatmap, Histogram, Reader};
 use serde::Serialize;
@@ -51,7 +52,8 @@ impl SavePrompt {
                 Some((path, cycle)) if cycle.parse::<u32>().is_ok() => path,
                 _ => app.heading.as_str(),
             };
-            projected_name = format!("{path}-proj{}-{}-{}", band.direction.axis(), band.first + 1, band.end(map));
+            let kind = if live.operation == Operation::Profile { "profile" } else { "proj" };
+            projected_name = format!("{path}-{kind}{}-{}-{}", band.direction.axis(), band.first + 1, band.end(map));
             (&live.view, band.direction.projected_scales(app.scales), live.show_stats, projected_name.as_str())
         } else { (&app.view, app.scales, app.show_stats, app.heading.as_str()) };
         if self.terminal {

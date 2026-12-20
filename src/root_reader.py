@@ -12,7 +12,7 @@ from pathlib import Path
 HISTOGRAM_1D = {f"TH1{suffix}" for suffix in "CDFIS"}
 HISTOGRAM_2D = {f"TH2{suffix}" for suffix in "CDFIS"}
 HISTOGRAM_CLASSES = HISTOGRAM_1D | HISTOGRAM_2D
-GRAPH_CLASSES = {"TGraph", "TGraphErrors", "TGraphAsymmErrors"}
+GRAPH_CLASSES = {"TGraph", "TGraphErrors", "TGraphAsymmErrors", "TProfile"}
 GRAPH_ARRAYS = ("x", "y", "ex_low", "ex_high", "ey_low", "ey_high")
 DRAWING_GROUPS = {"TCanvas", "TPad", "TMultiGraph"}
 DIRECTORY_CLASSES = {"TDirectory", "TDirectoryFile"}
@@ -44,9 +44,16 @@ def drawing_members(obj):
     return obj.member(field) or ()
 
 
-def drawing_nodes(obj):
+def drawing_text(text):
+    # Older ROOT files can contain invalid UTF-8. These labels are for display. Object lookup uses indices.
+    return str(text).encode("utf-8", errors="replace").decode("utf-8")
+
+
+def drawing_nodes(obj, limit=None):
     nodes = []
     for index, item in enumerate(drawing_members(obj)):
+        if len(nodes) == limit:
+            break
         if item is None:
             continue
         classname = item.classname
@@ -56,7 +63,7 @@ def drawing_nodes(obj):
             continue
         if not name or (classname == "TLegend" and name == "TPave"):
             name = "Graph" if obj.classname == "TMultiGraph" else classname
-        nodes.append(dict(key=index, name=str(name), kind=object_kind(classname), classname=classname))
+        nodes.append(dict(key=index, name=drawing_text(name), kind=object_kind(classname), classname=classname))
     counts = Counter(node["name"] for node in nodes)
     for node in nodes:
         if counts[node["name"]] > 1:
@@ -183,7 +190,57 @@ def stored_histogram(obj):
                 stats=histogram_statistics(obj, values[1:-1], 0), styles=[axis_style(obj.axis()), axis_style(obj.member("fYaxis"))])
 
 
+def profile_statistics(obj, edges, centers, weights):
+    axis = obj.axis()
+    ranged = axis.member("@fBits") & (1 << 11)  # TAxis::kAxisRange
+    if obj.member("fTsumw") and not ranged:
+        return [histogram_statistics(obj, weights[1:-1], i) for i in (0, 1)]
+
+    # TProfile::GetStats uses the raw sums of w*y and w*y*y when it must recompute the moments.
+    if ranged:
+        bins = slice(axis.member("fFirst"), axis.member("fLast") + 1)
+    elif obj.member("fStatOverflows", none_if_missing=True) == 1:
+        bins = slice(None)
+    else:
+        bins = slice(1, -1)
+    weights = weights[bins]
+    total = weights.sum()
+    if total == 0:
+        return [axis_statistics(0, 0), axis_statistics(0, 0)]
+    half = (edges[-1] - edges[0]) / (2 * len(centers))
+    x = np.r_[edges[0] - half, centers, edges[-1] + half][bins]
+    (sums,) = obj.base(uproot.models.TArray.Model_TArray)
+    mean_x = weights @ x / total
+    mean_y = np.asarray(sums)[bins].sum() / total
+    return [axis_statistics(mean_x, weights @ ((x - mean_x) ** 2) / total),
+            axis_statistics(mean_y, np.asarray(obj.member("fSumw2"))[bins].sum() / total - mean_y * mean_y)]
+
+
+def stored_profile(obj):
+    x_axis, y_axis = obj.axis(), obj.member("fYaxis")
+    edges = axis_edges(x_axis)
+    centers = 0.5 * edges[:-1] + 0.5 * edges[1:]
+    weights = np.asarray(obj.member("fBinEntries"))
+    cells = len(edges) + 1
+    if obj.member("fNcells") != cells or weights.size != cells or len(obj.member("fSumw2")) != cells or len(obj.member("fBinSumw2")) not in (0, cells):
+        raise ValueError("The profile arrays do not match the bin count.")
+    # A populated bin can have a mean of zero. Only the sum of weights identifies a defined mean.
+    occupied = weights[1:-1] != 0
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        errors = obj.errors(error_mode=obj.member("fErrorMode"))[occupied]
+        means = obj.values()[occupied]
+    if not np.all(np.isfinite(weights[1:-1])) or not np.all(np.isfinite(means)) or not np.all(np.isfinite(errors)):
+        raise ValueError("This profile has a non-finite weight, mean or error.")
+    zeros = np.zeros_like(means)
+    return dict(classname=obj.classname, title=obj.title or obj.name, x_label=x_axis.member("fTitle") or "X",
+                y_label=y_axis.member("fTitle") or "Mean Y", styles=[axis_style(x_axis), axis_style(y_axis)],
+                x=centers[occupied], y=means, ex_low=zeros, ex_high=zeros, ey_low=errors, ey_high=errors, skipped=0,
+                profile=dict(edges=edges.tolist(), entries=obj.member("fEntries")), stats=profile_statistics(obj, edges, centers, weights))
+
+
 def stored_graph(obj):
+    if obj.classname == "TProfile":
+        return stored_profile(obj)
     count = obj.member("fNpoints")
     if count <= 0:
         raise ValueError("This graph has no points.")
@@ -225,6 +282,125 @@ def stored_graph(obj):
                 graph[f"e{letter}_{side}"] = errors(f"fE{letter.upper()}{side}")
     graph["stats"] = [axis_statistics(v.mean(dtype=np.longdouble), v.var(dtype=np.longdouble)) for v in (x, y)]
     return graph
+
+
+def json_plot(kind, plot):
+    for key, values in plot.items():
+        if isinstance(values, np.ndarray):
+            plot[key] = values.tolist()
+    return {kind: plot}
+
+
+def pad_bounds(pad, parent):
+    # The saved coordinates are fractions of the parent pad, measured from its lower left corner.
+    x, y, width, height = (pad.member(key) for key in ("fXlowNDC", "fYlowNDC", "fWNDC", "fHNDC"))
+    if not (0 <= x < x + width <= 1.000001 and 0 <= y < y + height <= 1.000001):
+        raise ValueError("Invalid pad bounds.")
+    left, bottom, right, top = parent
+    x0, y0 = left + x * (right - left), bottom + y * (top - bottom)
+    return [x0, y0, min(right, x0 + width * (right - left)), min(top, y0 + height * (top - bottom))]
+
+
+def preview_plot(item, cells):
+    if item.classname in HISTOGRAM_CLASSES or item.classname == "TProfile":
+        # Check the dimensions before uproot constructs the axis edges or copies bin contents.
+        size = 1
+        for axis in item.axes:
+            bins = int(axis.member("fNbins"))
+            if bins < 1:
+                raise ValueError("Empty histogram axis.")
+            size *= bins + 2
+        values, = item.base(uproot.models.TArray.Model_TArray)
+        if size != item.member("fNcells") or size != len(values) or not np.isfinite(item.member("fEntries")):
+            raise ValueError("Invalid histogram data.")
+    else:
+        size = int(item.member("fNpoints"))
+    if not 0 < size <= cells:
+        raise ValueError("Plot exceeds the canvas preview limit.")
+    if item.classname in GRAPH_CLASSES:
+        kind, plot = "graph", stored_graph(item)
+    elif item.classname in HISTOGRAM_1D:
+        kind, plot = "histogram", stored_histogram(item)
+    else:
+        kind, plot = "heatmap", stored_heatmap(item)
+    for key in ("title", "x_label", "y_label", "z_label"):
+        if key in plot:
+            plot[key] = drawing_text(plot[key])
+    return json_plot(kind, plot), cells - size
+
+
+def canvas_preview(canvas, nodes, cells=250_000, objects=512, depth=16):
+    """Build a bounded preview. Keep all objects available through the ordinary navigator."""
+    pads, omitted = [], []
+
+    def visit(pad, name, bounds, nodes, depth):
+        layers, missing, children, legends = [], [], [], []
+        by_object = {}
+        logs = [bool(pad.member("fLog" + axis, none_if_missing=True)) for axis in "xyz"]
+
+        def collect(group, nodes):
+            nonlocal cells, objects
+            members = drawing_members(group)
+            for node in nodes:
+                item, classname = members[node["key"]], node["classname"]
+                if not objects:
+                    omitted.append(classname)
+                    break
+                objects -= 1
+                try:
+                    if classname == "TPad":
+                        children.append((item, node["name"]))
+                    elif classname == "TMultiGraph" and group.classname != "TMultiGraph":
+                        collect(item, drawing_nodes(item, objects + 1))
+                    elif classname == "TLegend":
+                        legends.append(item)
+                    elif classname == "TLine" and not item.member("@fBits") & (1 << 14):  # TLine::kLineNDC
+                        coords = [item.member(key) for key in ("fX1", "fY1", "fX2", "fY2")]
+                        if not np.all(np.isfinite(coords)):
+                            raise ValueError("Invalid line coordinates.")
+                        layers.append(dict(name=node["name"], line=coords))
+                    elif classname in GRAPH_CLASSES or classname in HISTOGRAM_CLASSES:
+                        data, cells = preview_plot(item, cells)
+                        layer = dict(name=node["name"], **data)
+                        layers.append(layer)
+                        by_object[id(item)] = layer
+                    else:
+                        missing.append(classname)
+                except Exception:
+                    # A corrupt primitive must not prevent access to other plots or the pad listing.
+                    omitted.append(classname)
+
+        collect(pad, nodes)
+        for legend in legends:
+            try:
+                # Two objects can have the same name. Use the saved object reference for each label.
+                unmatched = False
+                for entry in drawing_members(legend):
+                    layer = by_object.get(id(entry.member("fObject")))
+                    if layer is None:
+                        unmatched = True
+                    else:
+                        layer["name"] = drawing_text(entry.member("fLabel")) or layer["name"]
+                if unmatched:
+                    missing.append("TLegend")
+            except Exception:
+                missing.append("TLegend")
+        if layers or not children:
+            pads.append(dict(name=name, bounds=bounds, log=logs, layers=layers, omitted=missing))
+        else:
+            omitted.extend(missing)
+        for child, child_name in children:
+            if not depth or not objects:
+                omitted.append("TPad")
+                continue
+            try:
+                visit(child, child_name, pad_bounds(child, bounds), drawing_nodes(child, objects + 1), depth - 1)
+            except Exception:
+                omitted.append("TPad")
+
+    title = canvas.member("fTitle", none_if_missing=True) if canvas.classname == "TCanvas" else None
+    visit(canvas, drawing_text(title or canvas.member("fName")), [0., 0., 1., 1.], nodes, depth)
+    return dict(pads=pads, omitted=omitted)
 
 
 def numeric_chunks(branch, canceled):
@@ -388,20 +564,23 @@ def handle_request(containers, request, canceled, canvas_script):
         send(dict(saved=saved))
         return
 
-    listing = request["op"] == "list"
+    listing = request["op"] in ("list", "canvas")
     obj = containers.resolve(request["path"], listing)
     if listing:
-        send(list_objects(obj))
+        result = list_objects(obj)
+        if request["op"] == "canvas" and obj.classname in ("TCanvas", "TPad"):
+            try:
+                result["canvas"] = canvas_preview(obj, result["nodes"])
+            except Exception:
+                result["canvas"] = dict(pads=[], omitted=[obj.classname])
+        send(result)
     elif obj.classname in GRAPH_CLASSES:
         graph = stored_graph(obj)
         if request.get("format") == "f64le-v2":
             arrays = [graph.pop(key, ()) for key in GRAPH_ARRAYS]
             send_arrays(dict(graph=graph, binary_lengths=[len(values) for values in arrays]), arrays)
         else:
-            for key in GRAPH_ARRAYS:
-                if key in graph:
-                    graph[key] = graph[key].tolist()
-            send(dict(graph=graph))
+            send(json_plot("graph", graph))
     elif obj.classname in HISTOGRAM_2D:
         projection = request.get("format") == "f64le-v2" and request.get("projection", False)
         heatmap = stored_heatmap(obj, projection)
@@ -412,8 +591,7 @@ def handle_request(containers, request, canceled, canvas_script):
             values = heatmap.pop("values")
             send_arrays(dict(heatmap=heatmap, binary_values=values.size), [values])
         else:
-            heatmap["values"] = heatmap["values"].tolist()
-            send(dict(heatmap=heatmap))
+            send(json_plot("heatmap", heatmap))
     elif obj.classname in HISTOGRAM_1D:
         hist = stored_histogram(obj)
         fields = ("edges", "values", "sumw2")
@@ -423,9 +601,7 @@ def handle_request(containers, request, canceled, canvas_script):
                 hist[key] = []
             send_arrays(dict(histogram=hist, binary_lengths=[a.size for a in arrays]), arrays)
         else:
-            for key in fields:
-                hist[key] = hist[key].tolist()
-            send(dict(histogram=hist))
+            send(json_plot("histogram", hist))
     else:
         send(dict(histogram=branch_histogram(obj, canceled)))
 

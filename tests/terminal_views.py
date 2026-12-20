@@ -543,7 +543,7 @@ def check_projection_band(terminal):
     terminal.keys("Down")
     terminal.wait_for("40x32 bins", "p project")
     for axis, band, step, filled in (("X", "Y", "Up", 6), ("Y", "X", "Right", 10)):
-        for width in (1, 3):
+        for width in (1, 2, 3):
             thickness = set()
             terminal.keys("p", axis.lower(), str(width), "Enter", "Home")
             for first in range(1, filled + 2):
@@ -559,9 +559,95 @@ def check_projection_band(terminal):
                 inside = first <= filled < first + width
                 assert strip and any(glyph != " " for _, _, glyph in strip) == inside, frame
                 assert any("#" in line[columns // 2:] for line in frame.splitlines()) == inside, frame
+                # In 20 rows, Y bins 5 and 6 share a one-row strip. A selected peak must not remain in the row above it.
+                if axis == "X" and inside:
+                    xs = {x for x, _, _ in strip}
+                    peaks = [(x, y) for y, row in screen.buffer.items() for x, cell in row.items() if x in xs and cell.data == "@"]
+                    assert len(peaks) == 1, (label, peaks, frame)
             assert len(thickness) == 1, (axis, width, thickness)
             terminal.keys("Escape")
             terminal.wait_for("p project")
+
+    # A full profile on a rectangular map keeps all bins when the user switches axes.
+    terminal.keys("P", "x", "Enter")
+    terminal.wait_for("Profile X", "Y bins 1-32", "40 bins   Entries 7", "Filled 1")
+    terminal.keys("y")
+    terminal.wait_for("Profile Y", "X bins 1-40", "32 bins   Entries 7", "Filled 1")
+    terminal.keys("1", "Enter", "Home")
+    terminal.wait_for("X bin 1 ", "No defined bin means.", "Filled 0")
+    terminal.keys(*(["Right"] * 9))
+    frame = terminal.wait_for("X bin 10 ", "Profile Y", "Filled 1", absent=("No defined bin means.",))
+    assert sum(line[columns // 2:].count("*") for line in frame.splitlines()) == 1, frame
+    terminal.keys("Escape")
+    terminal.wait_for("P profile")
+
+
+def check_profiles(folder, sample):
+    from PIL import Image
+
+    with viewer_session(folder, sample) as terminal:
+        keys, wait_for = terminal.keys, terminal.wait_for
+        wait_for("* profile;1 [TProfile]", "11 points")
+        keys("End", "Up", "Up", "Up")
+        frame = wait_for("> * profile;1", "Mean signal [mV]", "20 bins   Entries 2048", "TProfile   Filled 13", absent=("r rebin",))
+        plot = plot_pane(frame, 104)
+        assert plot.count("*") == 13, plot
+        keys("i")
+        stats = wait_for("Mean x", "Std Dev y", absent=("Points",))
+        assert re.search(r"Entries\s+2048\s+\|", stats), stats
+        keys("s", "Enter")
+        wait_for("Saved ", "profile-terminal.png")
+        with Image.open(folder / "profile-terminal.png") as image:
+            assert image.info["Description"].rstrip() == plot_pane(stats, 104)
+        keys("i")
+        logged = plot_pane(terminal.set_scales("x", "y"), 104)
+        assert logged != plot and logged.count("*") == 13, logged
+        assert plot_pane(terminal.set_scales("0"), 104) == plot
+
+        keys("Up", "Up", "Enter")
+        wait_for("> - maps;1", "5 objects")
+        keys("Down")
+        original = wait_for("40x40 bins", "P profile")
+        keys("P")
+        wait_for("Profile axis", "mean Y vs X", "mean X vs Y")
+        keys("x", "0", "Enter")
+        wait_for("Use 1 to 40")
+        keys("Enter")
+        wait_for("Profile X", "Y bins 1-40", "Mean Measured energy [GeV]", "40 bins   Entries 2048", "Filled 24")
+        # A pointer motion must not turn the full profile into a partial one.
+        terminal.tmux("send-keys", "-l", "\x1b[<35;24;12M")
+        keys("i")
+        wait_for("Std Dev y", "Y bins 1-40")
+        keys("5", "Enter")
+        wait_for("Y bins 18-22", "Entries 960", "Filled 14")
+        keys("Up")
+        wait_for("Profile X", "Y bins 19-23")
+        keys("p")
+        wait_for("Projection X", "Y bins 19-23", "Underflow", absent=("TProfile",))
+        keys("P")
+        wait_for("Profile X", "Y bins 19-23", "Std Dev y")
+        keys("y")
+        live = wait_for("Profile Y", "X bins 18-22", "Mean Generated energy [GeV]", "Entries 1035", "Backspace/Esc back")
+        keys("I")
+        wait_for("Header version", "Backspace/Esc back")
+        keys("BSpace")
+        wait_for(live.rstrip())
+        keys("s", "draft", "BSpace")
+        wait_for("PNG directory: draf_", "Profile Y")
+        keys("Escape")
+        wait_for(live.rstrip())
+        keys("s", "Enter")
+        wait_for("Saved ", "energy-profileY-18-22-terminal.png")
+        with Image.open(folder / "energy-profileY-18-22-terminal.png") as image:
+            text = image.info["Description"]
+            assert "X bins 18-22" in text and "COLZ  Energy response" in text and "Profile Y" in text
+        keys("s", "Tab", "Enter")
+        wait_for("Saved ", "energy-profileY-18-22.png", timeout=90)
+        with Image.open(folder / "energy-profileY-18-22.png") as image:
+            assert image.info["Title"] == "Profile Y | X bins 18-22 | Energy response"
+            assert image.info["Description"] == "TProfile   Bins 40   Occupied 18   Entries 1035"
+        keys("BSpace")
+        assert wait_for("P profile", "40x40 bins", absent=("Profile Y",)) == original
 
 
 def check_projections(folder):
@@ -631,9 +717,9 @@ def check_projections(folder):
         tmux("send-keys", "-l", "\x1b[<0;9;12M\x1b[<0;9;12m")
         wait_for("X bins 1-2")
         keys("3", "Enter")
-        wait_for("X bins 1-3")
-        keys("2")
-        wait_for("Enter apply", "Esc cancel")
+        wait_for("Projection Y", "X bins 1-3", "Backspace/Esc back")
+        keys("2", "5", "BSpace")
+        wait_for("Projection Y", ": 2_", "Enter apply", "Esc cancel")
         keys("Escape")
         wait_for("Projection Y", "X bins 1-3", absent=("Esc cancel",))
         keys("-", "s", "Enter")
@@ -645,8 +731,8 @@ def check_projections(folder):
         wait_for("Saved ", "counts-projY-1-2.png", timeout=90)
         with Image.open(folder / "counts-projY-1-2.png") as image:
             assert "Projection Y" in image.info["Title"] and "Entries 136" in image.info["Description"]
-        keys("Escape")
-        assert wait_for("p project", "8x8 bins", absent=("Projection X",)) == original
+        keys("BSpace")
+        assert wait_for("p project", "8x8 bins", absent=("Projection Y",)) == original
         # All movement must stay on the saved map, including when logarithmic axes are active.
         logged = terminal.set_scales("x", "y", "z")
         keys("p", "y", "Enter", "End")
@@ -730,24 +816,104 @@ def check_demo_histograms(folder, sample):
             terminal.keys("Down")
 
 
+def check_single_canvas(folder):
+    from array import array
+    import ROOT
+
+    ROOT.gROOT.SetBatch(True)
+    path = folder / "overlay.root"
+    with ROOT.TFile(str(path), "RECREATE"):
+        canvas = ROOT.TCanvas("overlay", "Overlay", 700, 500)
+        x = array("d", [1, 2, 3])
+        lower = ROOT.TGraph(3, x, array("d", [1, 2, 3]))
+        upper = ROOT.TGraph(3, x, array("d", [100, 200, 300]))
+        lower.SetNameTitle("lower", "Low signal;Time [ns];Signal [mV]")
+        upper.SetNameTitle("upper", "High signal;Time [ns];Signal [mV]")
+        lower.SetMinimum(0)
+        lower.SetMaximum(320)
+        lower.Draw("AP")
+        upper.Draw("P SAME")
+        canvas.Write()
+        canvas.Close()
+
+    with viewer_session(folder, path) as terminal:
+        keys, wait_for = terminal.keys, terminal.wait_for
+        wait_for("> + overlay;1", "Enter open", absent=("lower", "upper"))
+        keys("Enter")
+        preview = plot_pane(wait_for("> - overlay;1", "o upper", "Enter close"), 104)
+        assert "* lower" in preview and "o upper" in preview, preview
+        # The two graphs have the same X values. A separate Y scale for each graph would put the markers on top of each other.
+        points = {"*": [], "o": []}
+        for row, line in enumerate(preview.splitlines()):
+            if re.search(r" [|+:.][ *o]+$", line):
+                for column, mark in enumerate(line):
+                    if mark in points:
+                        points[mark].append((column, row))
+        low, high = sorted(points["*"]), sorted(points["o"])
+        assert len(low) == len(high) == 3 and len({x for x, y in low}) == 3, preview
+        assert all(x1 == x2 and y1 > y2 for (x1, y1), (x2, y2) in zip(low, high)), preview
+        assert high[0][1] > high[1][1] > high[2][1], preview
+        keys("Right")
+        wait_for("overlay;1/lower", "Low signal", "3 points", absent=("o upper",))
+        keys("BSpace")
+        assert plot_pane(wait_for("> - overlay;1", "o upper"), 104) == preview
+        keys("Escape")
+        wait_for("> + overlay;1", "Enter open", absent=("lower", "upper"))
+
+
 def check_canvas(folder):
     from PIL import Image
 
     sample = folder / "browser-demo.root"
     shutil.copyfile(PROJECT / "examples/browser-demo.root", sample)
     check_demo_histograms(folder, sample)
+    check_profiles(folder, sample)
     with viewer_session(folder, sample) as terminal:
         keys, wait_for = terminal.keys, terminal.wait_for
         wait_for("+ detector;1 [TCanvas]", "11 points")
-        keys("End", "Up")
-        wait_for("> - detector;1", "+ spectrum [TPad]", "+ comparison [TPad]")
+        keys("End", "Up", "Up")
+        wait_for("> + detector;1 [TCanvas]", "open this canvas", "Enter open", absent=("[TPad]",))
+        keys("Down")
+        wait_for("> + energy_overlay;1", "open this canvas", absent=("[TPad]", "Generated"))
+        keys("Down")
+        wait_for("> + unsupported;1", absent=("[TPad]",))
+        keys("Up", "Enter")
+        overlay = plot_pane(wait_for("> - energy_overlay;1", "* Generated", "o Measured"), 104)
+        assert overlay.count("*") > 3 and overlay.count("o") > 3 and "%" in overlay, overlay
+        keys("BSpace")
+        wait_for("> + energy_overlay;1", absent=("* Generated", "o Measured"))
+        terminal.tmux("resize-window", "-x", "150", "-y", "40")
+        keys("Up", "Enter")
+        labels = ("* response", "o profile", "* Channel A", "o Channel B")
+        frame = wait_for("> - detector;1 [TCanvas] (6)", "+ spectrum [TPad]", "+ comparison [TPad]", "Enter close", *labels)
+        preview = plot_pane(frame, 150)
+        assert all(label in preview for label in labels), preview
+        assert re.search(r"spectrum.*correlation.*waveform", preview), preview
+        assert re.search(r"voltage.*calibration.*comparison", preview), preview
+        assert preview.index("spectrum") < preview.index("voltage"), preview
+        terminal.tmux("resize-window", "-x", "80", "-y", "24")
+        compact = plot_pane(wait_for("-" * 26 + "+" + "-" * 53, *labels), 80)
+        assert all(label in compact for label in labels), compact
+        terminal.tmux("resize-window", "-x", "50", "-y", "15")
+        wait_for("Enlarge", absent=("o profile",))
+        terminal.tmux("resize-window", "-x", "150", "-y", "40")
+        assert plot_pane(wait_for(*labels, absent=("Enlarge",)), 150) == preview
+        keys("Enter")
+        wait_for("> + detector;1 [TCanvas] (6)", "Enter open", absent=("[TPad]", "o profile"))
+        keys("Down", "Up")
+        wait_for("> + detector;1 [TCanvas] (6)", "open this canvas", absent=("[TPad]",))
+        keys("Right")
+        assert plot_pane(wait_for("> - detector;1", "+ spectrum [TPad]", "Enter close", *labels), 150) == preview
+        terminal.tmux("resize-window", "-x", "104", "-y", "28")
+        wait_for("-" * 34 + "+" + "-" * 69, "> - detector;1", "Enter close")
         keys("Right")
         wait_for("detector;1/spectrum", "# energy [TH1D]")
         keys("Right")
         spectrum = wait_for("detector;1/spectrum/energy", "Energy spectrum", "40 bins   Entries 2048")
         # The two pads contain different histograms with the same name.
         keys("Down")
-        wait_for("detector;1/correlation", "# energy [TH2D]", "? TLine")
+        pad = plot_pane(wait_for("detector;1/correlation", "Pad preview", "# energy [TH2D]", "? TLine"), 104)
+        assert pad.count("/") > 5 and "Generated energy [GeV]" in pad, pad
         keys("Right")
         linear = wait_for("detector;1/correlation/energy", "COLZ  Energy response", "40x40 bins")
         assert plot_pane(terminal.set_scales("z"), 104) != plot_pane(linear, 104)
@@ -771,7 +937,7 @@ def check_canvas(folder):
         keys("Home", "Down", "Down", "Down", "Down", "Enter")
         wait_for("> - trees;1", "Events;1")
         keys("Right")
-        wait_for("6 branches", "n_hits")
+        wait_for("7 branches", "n_hits", "hit_energy_GeV")
         keys("Right", "Down", "Down")
         wait_for("Events;1/n_hits", "50 bins", "Values 2048")
         keys("r", "4", "Enter")
@@ -780,9 +946,12 @@ def check_canvas(folder):
             split = max(18, width // 3)
             frame = wait_for("-" * split + "+" + "-" * (width - split - 1), "12 bins", "Values 2048")
             assert re.search(r"\b(?:OF|Overflow) 350$", frame.splitlines()[-3]), frame
+        terminal.tmux("resize-window", "-x", "150", "-y", "28")
+        keys("Down", "Down")
+        wait_for("hit_energy_GeV [std::vector<double>]", "Events;1/hit_energy_GeV", "50 bins", "Entries 2048", "Values 7143", "Non-finite 0")
         # A long path must keep the name of the selected member in a narrow window.
         terminal.tmux("resize-window", "-x", "104", "-y", "28")
-        keys("Down", "Down")
+        keys("Down")
         wait_for("position", "x_mm", "y_mm")
         terminal.tmux("resize-window", "-x", "50", "-y", "15")
         for key, name in (("Right", "x_mm"), ("Down", "y_mm")):
@@ -832,10 +1001,16 @@ def check_startup_directory(folder):
         terminal.wait_for("Rebin group size: 3_")
         terminal.keys("Escape")
         terminal.wait_for("40 bins", absent=("Rebin group size",))
-        terminal.keys("BSpace")
-        terminal.wait_for("> - spectra;1", "Backspace", "Enter close")
-        terminal.keys("BSpace")
-        terminal.wait_for("> + spectra;1 (2)", "Enter open", absent=("# energy;1",))
+        for back in ("BSpace", "Escape"):
+            terminal.keys(back)
+            terminal.wait_for("> - spectra;1", "Backspace", "Enter close")
+            terminal.keys(back)
+            terminal.wait_for("> + spectra;1 (2)", "Enter open", absent=("# energy;1",))
+            if back == "BSpace":
+                terminal.keys("Enter")
+                terminal.wait_for("> - spectra;1", "# energy;1")
+                terminal.keys("Down")
+                terminal.wait_for("40 bins")
 
 
 def check_nested_directories(folder):
@@ -904,5 +1079,6 @@ if __name__ == "__main__":
             check_projections(folder)
             check_unsupported(folder)
             check_canvas(folder)
+            check_single_canvas(folder)
             check_startup_directory(folder)
             check_nested_directories(folder)

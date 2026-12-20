@@ -29,23 +29,32 @@ pub fn one_axes(hist: &Histogram, scales: Scales) -> Result<(Axis, Axis), &'stat
     Ok((x, Axis { low, high, log: scales.y }))
 }
 
-pub fn chart(hist: &Histogram, width: usize, height: usize, x: Axis, y: Axis) -> (Vec<String>, usize) {
-    let yr = Ruler::y_axis(y, hist.styles[1], height);
-    let gutter = yr.label_width() + 2;
-    let cells = width.saturating_sub(gutter).max(1);
+pub fn histogram_cells(hist: &Histogram, cells: usize, height: usize, x: Axis, y: Axis) -> Vec<u8> {
     let peaks = columns(hist, cells, x);
     let base = (y.position(if y.log { y.low } else { 0.0 }) * height as f64).round() as usize;
-    let mut lines = Vec::new();
+    let mut data = Vec::with_capacity(height * cells);
     for row in 0..height {
         let step = height - row;
-        let mut line = yr.y_prefix(row, gutter);
         for &(low, high) in &peaks {
             let top = (y.position(high) * height as f64).round() as usize;
             let bottom = (y.position(low) * height as f64).round() as usize;
             let above = high > 0.0 && step > base && step <= top.max(base + 1);
             let below = !y.log && low < 0.0 && step <= base && step > bottom.min(base.saturating_sub(1));
-            line.push(if above || below { '#' } else if step == base { '-' } else { ' ' });
+            data.push(if above || below { b'#' } else if step == base { b'-' } else { b' ' });
         }
+    }
+    data
+}
+
+pub fn chart(hist: &Histogram, width: usize, height: usize, x: Axis, y: Axis) -> (Vec<String>, usize) {
+    let yr = Ruler::y_axis(y, hist.styles[1], height);
+    let gutter = yr.label_width() + 2;
+    let cells = width.saturating_sub(gutter).max(1);
+    let data = histogram_cells(hist, cells, height, x, y);
+    let mut lines = Vec::with_capacity(height + 2);
+    for (row, cells) in data.chunks_exact(cells).enumerate() {
+        let mut line = yr.y_prefix(row, gutter);
+        line.push_str(std::str::from_utf8(cells).unwrap());
         lines.push(line);
     }
     lines.extend(yr.baseline(x, hist.styles[0], cells, gutter));

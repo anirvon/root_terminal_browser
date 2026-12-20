@@ -1,7 +1,7 @@
 use crate::browser::{entry_count, Browser, Scales, StatsBox, View};
 use crate::graph::graph_chart;
 use crate::heatmap::{map_axes, map_band, map_grid, palette_level, stats_corner, MapAxis, Palette};
-use crate::live::{Band, ProjectionInput};
+use crate::live::{Band, Operation};
 use crate::projection::Direction;
 use crate::plot::{chart, Axis};
 use crate::ticks::{ruler, AxisStyle, Ruler};
@@ -396,7 +396,7 @@ impl Screen {
             *offset = (*offset).min(lines.len().saturating_sub(height - 4));
             self.text(1, 0, width - 2, &format!("ROOT file   |   Header version {version}"))?;
             for (i, line) in lines.iter().skip(*offset).take(height - 4).enumerate() { self.text(1, 2 + i, width - 2, line)?; }
-            self.keys(height - 1, width, &[("Up/Down", "scroll"), ("Esc", "back"), ("q", "quit")])?;
+            self.keys(height - 1, width, &[("Up/Down", "scroll"), ("Backspace/Esc", "back"), ("q", "quit")])?;
             self.follow(Focus::Info, 0, 0);
             return self.present();
         }
@@ -413,7 +413,7 @@ impl Screen {
         let banner = if self.viewport.clipped() { "Shift+arrows pan" } else { crate::BANNER };
         self.text(1, 0, width - 2, banner)?;
         if app.save_input.is_none() && app.rebin_input.is_none() && app.aspect_input.is_none() && app.projection_input.is_none()
-            && !matches!(app.view, View::Unsupported(_)) {
+            && !matches!(app.view, View::Unsupported(_)) && app.canvas().is_none() {
             let toggle = if app.show_stats { "[i] Hide stats" } else { "[i] Show stats" };
             let accent = self.key_accent();
             queue!(self.out, MoveTo((width - toggle.len() - 1) as u16, 0), Print(accent), Print(toggle), SetAttribute(Attribute::Reset),
@@ -472,13 +472,73 @@ impl Screen {
                 queue!(self.out, SetAttribute(Attribute::Reset))?;
             }
         }
-        self.draw_plot(app, right, panel, height, per_row)?;
+        if let Some(canvas) = app.canvas() {
+            self.draw_canvas(canvas, right, panel, height, app.rows[app.selected].node.classname == "TPad")?;
+        } else {
+            self.draw_plot(app, right, panel, height, per_row)?;
+        }
         self.draw_controls(app, width, height)?;
         if app.save_input.is_none() && app.aspect_input.is_none() && app.rebin_input.is_none() && app.projection_input.is_none() {
             if app.notice.is_empty() { self.follow(Focus::Object(app.selected), 0, list_top + app.selected.saturating_sub(app.offset)); }
             else { self.follow(Focus::Notice, 0, height - 1); }
         }
         self.present()
+    }
+
+    fn draw_canvas(&mut self, canvas: &crate::canvas::Canvas, right: usize, width: usize, height: usize, pad_only: bool) -> io::Result<()> {
+        let layout = match canvas.layout(width, height - 7) {
+            Ok(regions) => regions,
+            Err(message) => {
+                for (i, line) in wrap(message, width).iter().enumerate() { self.text(right, 4 + i, width, line)?; }
+                return Ok(());
+            }
+        };
+        let accent = self.key_accent();
+        let mut omitted = canvas.omitted.clone();
+        let mut collisions = false;
+        for (pad, region) in canvas.pads.iter().zip(layout) {
+            let (left, top, w) = (right + region.left, 4 + region.top, region.width);
+            queue!(self.out, SetAttribute(Attribute::Bold), Print(accent))?;
+            self.text(left, top, w, &pad.name)?;
+            queue!(self.out, SetAttribute(Attribute::Reset))?;
+            omitted.extend_from_slice(&pad.omitted);
+            let plot = match pad.chart(w, region.height, self.palette) {
+                Ok(plot) => plot,
+                Err(message) => {
+                    for (i, line) in wrap(message, w).iter().take(region.height - 1).enumerate() { self.text(left, top + i + 1, w, line)?; }
+                    continue;
+                }
+            };
+            let mut row = top + 1;
+            if !plot.y_title.is_empty() {
+                self.text(left, row, w, &plot.y_title)?;
+                row += 1;
+            }
+            for line in plot.lines {
+                // The chart contains only axis numbers, plot symbols, and our palette codes.
+                queue!(self.out, MoveTo(left as u16, row as u16), Print(line))?;
+                row += 1;
+            }
+            if !plot.x_title.is_empty() {
+                let offset = w.saturating_sub(plot.x_title.width()) / 2;
+                self.text(left + offset, row, w - offset, &plot.x_title)?;
+                row += 1;
+            }
+            for line in plot.legend {
+                self.text(left, row, w, &line)?;
+                row += 1;
+            }
+            if plot.omitted_line { omitted.push("TLine".into()); }
+            collisions |= plot.collisions;
+        }
+        let mut status = String::from(if pad_only { "Pad preview" } else { "Canvas preview" });
+        if !omitted.is_empty() {
+            omitted.sort();
+            omitted.dedup();
+            status.push_str(&format!("   |   Omitted {}", omitted.join(", ")));
+        }
+        if collisions { status.push_str("   |   % means a shared cell"); }
+        self.text(right, height - 3, width, &status)
     }
 
     fn draw_plot(&mut self, app: &Browser, right: usize, panel: usize, height: usize, per_row: Option<f64>) -> io::Result<()> {
@@ -566,13 +626,23 @@ impl Screen {
                     Err(message) => self.text(right, 6, panel, message)?,
                 }
                 if let View::Graph(graph) = view {
-                    self.text(right, 3, panel, &graph.title)?;
+                    self.text(right, 3, panel, subtitle.unwrap_or(&graph.title))?;
                     let n = graph.x.len();
-                    let mut counts = vec![("points", n.to_string())];
+                    let mut counts = if let Some(profile) = &graph.profile {
+                        let fields = [("bins", (profile.edges.len() - 1).to_string()), ("Entries", entry_count(profile.entries))];
+                        self.text(right, height - 4, panel, &summary(panel, &fields))?;
+                        vec![("Filled", n.to_string())]
+                    } else { vec![("points", n.to_string())] };
                     if n != visible { counts.push(("Visible", visible.to_string())); }
                     if graph.skipped > 0 { counts.push(("Non-finite", graph.skipped.to_string())); }
-                    self.text(right, height - 4, panel, &summary(panel, &counts))?;
-                    self.text(right, height - 3, panel, &graph.classname)?;
+                    if graph.profile.is_some() {
+                        let detail = summary(panel, &counts);
+                        let line = if detail.len() + 11 <= panel { format!("TProfile   {detail}") } else { detail };
+                        self.text(right, height - 3, panel, &line)?;
+                    } else {
+                        self.text(right, height - 4, panel, &summary(panel, &counts))?;
+                        self.text(right, height - 3, panel, &graph.classname)?;
+                    }
                 } else if let View::Plot(history) = view {
                     let hist = history.last().unwrap();
                     self.text(right, 3, panel, subtitle.unwrap_or(&hist.title))?;
@@ -650,11 +720,12 @@ impl Screen {
         let Some((x, y)) = self.viewport.logical_cell(event) else { return false };
         if !(area.left..area.left + area.x.cells).contains(&x) || !(area.top..area.top + area.y.cells).contains(&y) { return false; }
         let View::Map(map) = &app.view else { return false };
+        if live.operation == Operation::Profile && live.band.covers_axis(map, app.scales) { return false; }
         let first = match live.band.direction {
             Direction::X => area.y.bin_at(&map.y_edges, area.y.cells - 1 - (y - area.top)),
             Direction::Y => area.x.bin_at(&map.x_edges, x - area.left),
         };
-        app.update_band(Band { first, ..live.band })
+        app.update_band(live.operation, Band { first, ..live.band })
     }
 
     fn draw_projection(&mut self, app: &Browser, width: usize, height: usize, per_row: Option<f64>) -> io::Result<()> {
@@ -677,7 +748,7 @@ impl Screen {
         if count < band.width { width_label.push_str(&format!(" of {}", band.width)); }
         if label.len() + width_label.len() <= split - 2 { label.push_str(&width_label); }
         self.text(1, 2, split - 2, &label)?;
-        let mut heading = format!("Projection {}", band.direction.axis());
+        let mut heading = format!("{} {}", live.operation.name(), band.direction.axis());
         if let View::Plot(history) = &live.view {
             let note = "  |  All regular bins zero";
             if heading.len() + note.len() <= panel && history.last().unwrap().values.iter().all(|&v| v == 0.) { heading.push_str(note); }
@@ -686,13 +757,18 @@ impl Screen {
         queue!(self.out, SetAttribute(Attribute::Reset))?;
         self.rule(1, split, width)?;
         for y in 2..height - 2 { self.text(split, y, 1, "|")?; }
-        // Reuse the source plot across moves. Only the band and its 1D histogram need to change.
+        // Retain the original map colors when the profile uses the entire visible range.
         self.draw_plot(app, 1, split - 2, height, per_row)?;
-        if let Some(area) = &self.map_area {
-            let strip = map_band(map, band, area.x, area.y, area.z);
-            for (row, cells) in strip.levels.chunks_exact(strip.width).enumerate() {
-                let position = MoveTo((area.left + strip.left) as u16, (area.top + strip.top + row) as u16);
-                queue!(self.out, position, Print(self.palette.highlight(cells)))?;
+        let full = live.operation == Operation::Profile && band.covers_axis(map, app.scales);
+        if let Some(area) = self.map_area.as_ref().filter(|_| !full) {
+            let (strip, adjacent) = map_band(map, band, area.x, area.y, area.z);
+            for (part, highlight) in [(Some(strip), true), (adjacent, false)] {
+                let Some(part) = part else { continue };
+                for (row, cells) in part.levels.chunks_exact(part.width).enumerate() {
+                    let position = MoveTo((area.left + part.left) as u16, (area.top + part.top + row) as u16);
+                    let text = if highlight { self.palette.highlight(cells) } else { self.palette.paint(cells) };
+                    queue!(self.out, position, Print(text))?;
+                }
             }
             let (bins, cells, unit) = match band.direction {
                 Direction::X => (map.y_edges.len() - 1, area.y.cells, "rows"),
@@ -716,27 +792,37 @@ impl Screen {
     fn draw_controls(&mut self, app: &Browser, width: usize, height: usize) -> io::Result<()> {
         if let Some(input) = &app.projection_input {
             let View::Map(map) = &app.view else { return Ok(()) };
-            let (prompt, editing) = match input {
-                ProjectionInput::Axis => ("Projection axis  [x/y] _".to_owned(), false),
-                ProjectionInput::Width { direction, digits, invalid } => {
-                    let limit = direction.edges(map).len() - 1;
-                    let text = if *invalid { format!("Use 1 to {limit}") } else { format!("1-{limit}, default 1") };
-                    (format!("Projection {}  |  {} bins ({text}): {digits}_", direction.axis(), direction.summed_axis()), !digits.is_empty())
-                }
+            let name = input.operation.name();
+            let prompt = if let Some(direction) = input.direction {
+                let limit = direction.edges(map).len() - 1;
+                let default = input.operation.default_width(direction, map, app.scales);
+                let text = if input.invalid { format!("Use 1 to {limit}") } else { format!("1-{limit}, default {default}") };
+                format!("{name} {}  |  {} bins ({text}): {}_", direction.axis(), direction.summed_axis(), input.digits)
+            } else {
+                format!("{name} axis  [x/y] _")
             };
-            let keys: &[(&str, &str)] = if matches!(input, ProjectionInput::Axis) {
-                &[("x", "project X"), ("y", "project Y"), ("Esc", "cancel")]
-            } else { &[("Enter", "apply"), ("Esc", "cancel")] };
+            let keys: &[(&str, &str)] = match (input.direction, input.operation) {
+                (None, Operation::Projection) => &[("x", "project X"), ("y", "project Y"), ("Esc", "cancel")],
+                (None, Operation::Profile) => &[("x", "mean Y vs X"), ("y", "mean X vs Y"), ("Esc", "cancel")],
+                (Some(_), _) => &[("Enter", "apply"), ("Esc", "cancel")],
+            };
             self.text(0, height - 2, width, &" ".repeat(width))?;
             self.keys(height - 2, width, keys)?;
-            return self.prompt(&prompt, editing, width, height);
+            return self.prompt(&prompt, !input.digits.is_empty(), width, height);
         }
         if let Some(live) = &app.projection {
             let arrows = if live.band.direction == Direction::X { "Up/Down" } else { "Left/Right" };
-            self.keys(height - 2, width, &[(arrows, "move"), ("+/-", "width"), ("x/y", "axis"), ("s", "PNG")])?;
+            let switch = if live.operation == Operation::Profile { ("p", "project") } else { ("P", "profile") };
+            let full = matches!(&app.view, View::Map(map) if live.operation == Operation::Profile && live.band.covers_axis(map, app.scales));
+            if full {
+                self.keys(height - 2, width, &[("0-9", "set width"), ("-", "narrow"), ("x/y", "axis"), switch, ("s", "PNG")])?;
+            } else {
+                self.keys(height - 2, width, &[(arrows, "move"), ("+/-", "width"), ("x/y", "axis"), switch, ("s", "PNG")])?;
+            }
             if app.save_input.is_none() && app.notice.is_empty() {
+                if full { return self.keys(height - 1, width, &[("Backspace/Esc", "back"), ("q", "quit")]); }
                 let mouse = if live.follow_mouse { "pause mouse" } else { "follow mouse" };
-                return self.keys(height - 1, width, &[("Space", mouse), ("Esc", "back"), ("q", "quit")]);
+                return self.keys(height - 1, width, &[("Space", mouse), ("Backspace/Esc", "back"), ("q", "quit")]);
             }
         } else if app.view.is_plot() {
             self.text(0, height - 2, width, &" ".repeat(width))?;
@@ -745,7 +831,7 @@ impl Screen {
             } else if matches!(app.view, View::Graph(_)) {
                 &[("a", "aspect"), ("x/y", "log"), ("0", "linear"), ("s", "PNG")]
             } else {
-                &[("a", "aspect"), ("x/y/z", "log"), ("0", "linear"), ("p", "project"), ("s", "PNG")]
+                &[("a", "aspect"), ("x/y/z", "log"), ("0", "linear"), ("p", "project"), ("P", "profile"), ("s", "PNG")]
             };
             self.keys(height - 2, width, bindings)?;
         }

@@ -74,7 +74,12 @@ def write_canvas(root):
             plot.GetXaxis().CenterTitle()
             plot.GetXaxis().SetTitleOffset(1.3 * plot.GetXaxis().GetTitleOffset())
         plot.Draw(option)
-        if name == "comparison":
+        if name == "calibration":
+            profile = root.Get("profile")
+            profile.SetStats(False)
+            profile.SetMarkerStyle(24)
+            profile.Draw("E1 SAME")
+        elif name == "comparison":
             legend = ROOT.TLegend(0.14, 0.70, 0.42, 0.86)
             legend.SetName("legend")
             for graph, style in zip(plot.GetListOfGraphs(), (20, 24)):
@@ -85,6 +90,31 @@ def write_canvas(root):
             diagonal = ROOT.TLine(1., 1., 9., 9.)
             diagonal.SetLineStyle(2)
             diagonal.Draw()
+    canvas.Write()
+    canvas.Close()
+
+
+def write_energy_overlay(root, energy):
+    root.cd()
+    canvas = ROOT.TCanvas("energy_overlay", "Generated and measured energy", 1350, 825)
+    measured = root.Get("spectra/energy").Clone("measured")
+    generated = measured.Clone("generated")
+    generated.Reset()
+    for value in energy:
+        generated.Fill(value)
+    legend = ROOT.TLegend(0.65, 0.72, 0.88, 0.86)
+    legend.SetName("legend")
+    for hist, label, option in [(generated, "Generated", "HIST"), (measured, "Measured", "HIST SAME")]:
+        hist.SetDirectory(0)
+        hist.SetStats(False)
+        hist.SetTitle(f"{label} energy;Energy [GeV];Events per bin")
+        hist.GetXaxis().CenterTitle()
+        hist.GetXaxis().SetTitleOffset(1.3 * hist.GetXaxis().GetTitleOffset())
+        if hist == measured:
+            hist.SetLineStyle(2)
+        hist.Draw(option)
+        legend.AddEntry(hist, label, "l")
+    legend.Draw()
     canvas.Write()
     canvas.Close()
 
@@ -101,6 +131,8 @@ def write_trees(root, rng, energy, measured, time, signal, x, y):
     adc = np.zeros(4, dtype=np.float32)
     count = np.zeros(1, dtype=np.int32)
     hits = np.zeros(6, dtype=np.float32)
+    hit_energy = ROOT.std.vector("double")()
+    hit_rng = np.random.default_rng(1730)  # Keep the original event data unchanged.
     ROOT.gInterpreter.Declare("struct DemoHit { double x_mm; double y_mm; };")
     position = ROOT.DemoHit()
     trigger = ROOT.std.string()
@@ -108,6 +140,7 @@ def write_trees(root, rng, energy, measured, time, signal, x, y):
     events.Branch("adc_mV", adc, "adc_mV[4]/F")
     events.Branch("n_hits", count, "n_hits/I")
     events.Branch("hit_time_ns", hits, "hit_time_ns[n_hits]/F")
+    events.Branch("hit_energy_GeV", hit_energy)
     events.Branch("position", position)
     events.Branch("trigger", trigger)
     for i in range(len(energy)):
@@ -115,6 +148,10 @@ def write_trees(root, rng, energy, measured, time, signal, x, y):
         adc[:] = signal[i] + rng.normal(0., 2., len(adc))
         count[0] = rng.integers(1, len(hits) + 1)
         hits[:] = rng.normal(time[i], 0.4, len(hits))
+        # Divide the measured energy among the hits in this event.
+        hit_energy.clear()
+        for fraction in hit_rng.dirichlet(np.ones(count[0])):
+            hit_energy.push_back(float(value[0] * fraction))
         position.x_mm, position.y_mm = x[i], y[i]
         trigger.assign("high" if signal[i] > 60 else "low")
         events.Fill()
@@ -152,10 +189,12 @@ def write_demo(root):
     fill(ROOT.TH2C("occupancy", "Channel occupancy;Channel number;Time [ns];Events per bin", 12, -0.5, 11.5, 24, 34, 46), channel, time)
 
     write_trees(root, rng, energy, measured, time, signal, x, y)
+    root.cd()
+    fill(ROOT.TProfile("profile", "Mean signal;Generated energy [GeV];Mean signal [mV]", 20, 1, 9), energy, signal)
     write_canvas(root)
+    write_energy_overlay(root, energy)
     root.mkdir("unsupported").cd()
     ROOT.TObjString("All data in this file are synthetic.").Write("note")
-    fill(ROOT.TProfile("profile", "Mean signal;Energy [GeV];Mean signal [mV]", 20, 1, 9), energy, signal)
 
 
 def main():

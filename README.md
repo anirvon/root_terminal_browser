@@ -3,8 +3,9 @@
 Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane to select an object. The right pane shows histograms, graphs, and distributions of numeric tree branches.
 
 - The browser shows `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D` as bar charts. It shows the corresponding `TH2` classes as color maps. Press `p` for a [live projection](#project-a-band-of-a-2d-histogram).
+- Select a saved `TProfile` to see bin means and errors. On a 2D histogram, press `Shift+P` for a [live profile](#profiles).
 - The browser shows `TGraph`, `TGraphErrors`, and `TGraphAsymmErrors` as point plots. Open a `TMultiGraph` to select one graph at a time.
-- Open a saved [`TCanvas` or `TPad`](#saved-canvases-and-pads) to select its histograms and graphs.
+- Open a saved [`TCanvas`](#saved-canvases-and-pads) to see its pads together. Select a pad or an individual plot for a larger view.
 - Open a `TTree`, `TNtuple`, or `TNtupleD` to select a numeric branch.
 
 See the [dependencies](#dependencies) and [build instructions](#build-and-run) to get started. The [release history](CHANGELOG.md) lists changes in each version. The [TODO list](TODO.md) shows the planned work.
@@ -73,10 +74,12 @@ The sample file contains synthetic detector data. The first plot shows a graph w
 | --- | --- |
 | `graphs` | Compare a graph without errors and a graph with symmetric errors. Open `channels` to see the members of a `TMultiGraph`. |
 | `spectra` | Select one of the five 1D histogram classes. Press `r` to group bins. |
-| `maps` | Select one of the five 2D histogram classes. Press `z` to change the color scale or `p` to project a band onto X or Y. |
-| `trees` | Open `Events` to compare scalar and array branches. Open `Timing` or `Energy` to see a tuple. |
-| `detector` | Open the saved canvas. Select a pad to see its contents. Try `calibration` for asymmetric errors or `comparison` for two graphs and a legend. |
-| `unsupported` | Select a stored string or profile to see the class name and project link. |
+| `maps` | Select `energy`. Press `z` to change the color scale, `p` for a projection, or `Shift+P` for a profile. |
+| `trees` | Open `Events` to compare scalars, arrays, and a `std::vector<double>`. Open `Timing` or `Energy` to see a tuple. |
+| `profile` | See the mean signal in each bin of generated energy. |
+| `detector` | Open the canvas to see six pads. Select `calibration` to see a graph and a profile on the same axes. |
+| `energy_overlay` | Compare the generated and measured energy histograms on one pad. |
+| `unsupported` | Select the stored string to see the class name and project link. |
 
 You can also open `examples/axis-demo.root` to inspect the original energy histogram, response map, and event tree.
 
@@ -114,11 +117,13 @@ The default build can open both sample files. To create a new copy of the full s
 
 | Key | Action |
 | --- | --- |
-| Up, Down | Move the selection without opening directories. Select a histogram, graph, or numeric branch to see its plot. |
+| Up, Down | Move the selection without opening directories or canvases. Select a histogram, profile, graph, or numeric branch to see its plot. |
 | Right | Open a closed directory or group. If it is open, move to its first child. |
-| Left, Backspace | Close an open directory or group. Otherwise, move to the parent. In a text prompt, Backspace deletes a character. |
+| Left, Backspace, Esc | In the navigator, close the selected group if it is open. Otherwise, move to its parent. |
+| Backspace, Esc | Close file information or return from a live projection or profile to the 2D histogram. In a prompt, Backspace deletes a character and Esc cancels the prompt. |
 | Enter | Open or close the selected directory or group. Retry the selected plot after a read error. |
 | p | Start a live projection of a 2D histogram. Select the axis, type the number of bins, and press Enter. |
+| Shift+P | Start a live profile of a 2D histogram. Select the axis and press Enter to use all visible bins. You can also type a width before you press Enter. |
 | r | Rebin the displayed 1D histogram. Type the number of adjacent bins per group and press Enter. Press Esc to cancel. |
 | u, U | Press lowercase u to undo one rebin. Press uppercase U to restore the original bins. |
 | x, y, z | Toggle the selected axis between linear and base-10 log scales. On a 2D histogram, z controls the color scale. Graphs and 1D histograms use x and y. |
@@ -126,7 +131,7 @@ The default build can open both sample files. To create a new copy of the full s
 | a | Set the width-to-height ratio of the plot. Enter a ratio such as `4:3`, `1:1`, or `1.5`. Enter `auto` or leave the prompt empty to restore the default. Esc cancels. |
 | s | Save the terminal plot pane as a PNG. Press Tab in the prompt to select the ROOT canvas. Enter saves. Esc cancels. |
 | i | Show or hide the statistics box. The setting applies to subsequent plots and PNG exports. |
-| I | Show the complete file path, the ROOT version from the file header, and the current axis titles. Use Up and Down to scroll. Press Esc to return. |
+| I | Show the complete file path, the ROOT version from the file header, and the current axis titles. Use Up and Down to scroll. Press Backspace or Esc to return. |
 | Page Up, Page Down | Move one page. |
 | Home, End | Move to the first or last visible item in the tree. |
 | Shift + arrow keys | Scroll across or down the view when the terminal is small. |
@@ -138,17 +143,19 @@ Directories start closed. The number in parentheses is the number of objects dir
 
 Press Enter to open a directory. Press Down to select its first object. To close the directory from a plot, press Backspace once to select the directory and again to close it. The directory stays closed when you move past it again.
 
-Trees, split branches, canvases, pads, and multigraphs still open when you select them. You can use Left, Backspace, and Enter while a group loads. The browser applies your last choice when the listing arrives.
+Trees, split branches, pads, and multigraphs still open when you select them. You can use Left, Backspace, Esc, and Enter while a group loads. The browser applies your last choice when the listing arrives.
 
-The navigator uses up to two rows for the absolute file path. Press `I` to read the full path. The navigator also shows the ROOT version recorded in the header and each stored key with its cycle number, such as `energy;1`. A `+` marks a closed group. A `-` marks an open group. A `#` marks a histogram. A `*` marks a graph. A period marks a branch. A `?` marks an unsupported object type. The `>` marker and reverse video identify the selected row. Each footer shortcut shows a bold key followed by its action. A vertical bar separates shortcuts. Color terminals also show the keys in blue or cyan.
+The navigator uses up to two rows for the absolute file path. Press `I` to read the full path. The navigator also shows the ROOT version recorded in the header and each stored key with its cycle number, such as `energy;1`. A `+` marks a closed group. A `-` marks an open group. A `#` marks a histogram. A `*` marks a graph or profile. A period marks a branch. A `?` marks an unsupported object type. The `>` marker and reverse video identify the selected row. Each footer shortcut shows a bold key followed by its action. A vertical bar separates shortcuts. Color terminals also show the keys in blue or cyan.
 
 If the browser cannot display an object type, the right pane shows its class and a link to the [GitHub project](https://github.com/anirvon/root_terminal_browser). You can copy the address if your terminal cannot open the link. A read error has a separate message.
 
 ## Saved canvases and pads
 
-Open a `TCanvas` or `TPad` to see its objects in their saved order. A pad can contain other pads. The browser shows one plot at a time. It does not reproduce the canvas layout or draw objects on top of each other. The plot controls and both PNG outputs apply to the selected plot.
+Canvases start closed. Select a `TCanvas` and press Enter or Right. The navigator shows the number of objects directly in the canvas. The right pane shows a preview. To close the canvas, select it and press Enter, Left, Backspace, or Esc.
 
-In [the sample file](examples/browser-demo.root), open `detector` and select a pad.
+Open `detector` in [the sample file](examples/browser-demo.root). The preview uses the saved positions of the six pads. Select a `TPad` to see its contents together in the right pane. A pad can contain other pads. Select an individual plot to use the plot controls and PNG export.
+
+![The detector canvas with six pads in three columns and two rows](docs/images/detector-overview.png)
 
 | Pad | What to try |
 | --- | --- |
@@ -156,8 +163,16 @@ In [the sample file](examples/browser-demo.root), open `detector` and select a p
 | `correlation` | Select `energy`. Press `z` to change the color scale of the 2D histogram. Select `TLine` to see the message for an unsupported object. |
 | `waveform` | Select `pulse` to see the graph without error bars. |
 | `voltage` | Select `gain` to see symmetric error bars. |
-| `calibration` | Select `response` to see asymmetric error bars. Press `i` to see the statistics. |
+| `calibration` | Select `response` to see asymmetric error bars. Select `profile` to see the mean signal and its error. |
 | `comparison` | Open `channels` and select graph `A` or `B`. Select `legend` to see the message for an unsupported `TLegend`. |
+
+Open `energy_overlay` to see two histograms drawn directly on one canvas. The browser shows the top of each bar. The legend identifies the two histograms. A `%` means that two or more plots use the same terminal cell. The values can differ.
+
+![The generated and measured energy histograms on the same axes](docs/images/energy-overlay.png)
+
+The preview fits one set of axes to the data in each pad. It uses the saved log settings and the terminal plot symbols. Axis limits, colors, and line styles can differ from ROOT. The preview can show reference lines and use legend labels. You cannot open a line or a legend as a separate plot.
+
+If the pads overlap or the terminal is too small, select a pad or plot in the navigator. The preview shows at most one color map per pad. It lists the classes of objects that it omits. An omitted object stays in the navigator.
 
 ## Graph display
 
@@ -182,6 +197,10 @@ The text below the plot gives the number of finite points and the graph class. I
 - For a numeric branch, the reader scans the branch to find its finite range, then counts values in up to 50 equal-width bins. The last bin includes the upper limit. A constant branch uses one bin. Each element of a fixed-size or variable-size numeric array contributes one value. The text below the plot gives the number of tree entries, finite values, and skipped non-finite values.
 - Open a split branch to browse its children. Selecting a string or other unsupported leaf displays a message.
 
+In [the sample file](examples/browser-demo.root), open `trees`, then `Events`. Select `hit_energy_GeV`. Each event stores a C++ `std::vector<double>` with one energy per hit. Its length equals `n_hits`. The hit energies add up to `energy_GeV` for that event.
+
+The histogram combines all 7,143 hit energies from 2,048 events. An empty vector adds no values. Select `energy_GeV` to see one value per event instead.
+
 In narrow windows, `UF` means underflow, `OF` means overflow, `NF` means non-finite values, and `Vis` means visible points. If a full count does not fit, the browser asks you to widen the window.
 
 The statistics box starts hidden. The highlighted control at the upper right reads `[i] Show stats`. Press `i` to open the box. The control then reads `[i] Hide stats`. The first row shows the entries, followed by the mean and standard deviation. A 2D histogram has separate X and Y statistics. For a branch, entries count the finite values that filled the histogram. Stored histograms use their saved ROOT statistics. If ROOT must reconstruct the moments, the viewer weights the regular bin centers by their contents. A short terminal shows fewer rows in the box. A 2D map needs at least six plot rows to display the box. The ROOT canvas has room for the full box. [ROOT statistics box reference](https://root.cern/doc/master/classTPaveStats.html)
@@ -202,7 +221,11 @@ True-color terminals use Cividis, a dark-blue-to-yellow palette designed for rea
 
 ### Project a band of a 2D histogram
 
-Open `examples/browser-demo.root`. Open the `maps` directory and select `energy`. Press `p`, then `x`, then `3` and Enter. The map stays on the left. The histogram on the right shows the sum of three adjacent Y bins at each X bin. Move the mouse over the map or press Up or Down to move the band. Press Esc to return to the navigator.
+Open `examples/browser-demo.root`. Open the `maps` directory and select `energy`. Press `p`, then `y`, then `3` and Enter. The map stays on the left. For each Y bin, the histogram on the right shows the sum of the three selected X bins. Move the mouse over the map or press Left or Right to move the band. Press Backspace or Esc to return to the map.
+
+![Energy response and its Y projection for the three highlighted X bins](docs/images/energy-projection-y.png)
+
+The example uses X bins 19 to 21. The generated energy is at least 4.6 GeV and less than 5.2 GeV. The Y projection contains 671 entries. Press `i` to show these statistics.
 
 | Projection | Bins to sum | Move by one bin |
 | --- | --- | --- |
@@ -211,16 +234,35 @@ Open `examples/browser-demo.root`. Open the `maps` directory and select `energy`
 
 The first band starts near the center of the map. The default width is one bin. The bin under the pointer is the first bin of the band. The band extends toward higher coordinates and stops at the last regular bin. The display shows the selected bin numbers and their coordinate interval. The lower edge is included. The upper edge is excluded.
 
-The highlighted band shows only the bins that contribute to the projection. If several bins share a terminal cell, the band can hide data from adjacent bins. Use the bin numbers and the coordinate interval to check the selection. On a linear axis with equal bins, the band keeps the same thickness until it reaches the last bin. On a log axis or an axis with unequal bins, the thickness follows the bin edges.
+The highlighted band shows only the bins that contribute to the projection. If several bins share a terminal cell, the band can hide data from adjacent bins. Use the bin numbers and the coordinate interval to check the selection. With the automatic aspect ratio, the band keeps a constant thickness on a linear axis with equal bins until it reaches the last bin. A fixed aspect ratio can give one bin an extra row or column. The band follows the displayed bin edges. This also applies to log axes and unequal bins.
 
 If the band contains positive and negative weights, their sum can be zero. When all regular bins of the projection are zero, the browser shows a message beside the projection title if there is space. Check the underflow and overflow counts below the plot.
 
 - Press Space to pause or resume mouse tracking. You can still click or drag on the map when tracking is paused. Use the arrow keys for an exact selection if one terminal cell contains several bins.
 - Press `+` or `-` to change the width by one bin. To set a new width, type a number and press Enter. Home and End move the start of the band to the first or last visible bin.
-- Press `x` or `y` to switch the projection axis. To change log scales, press Esc and set the scales on the original map.
+- Press `x` or `y` to switch the projection axis. To change log scales, press Backspace or Esc and set the scales on the original map.
 - Press `i` to show or hide statistics for the projection. Press `s` to save both plots in a terminal PNG. Press Tab in the save prompt to save the projected histogram alone with PyROOT.
 
 The browser sums the original bin contents and stored variances in memory. It keeps underflow and overflow on the projected axis. You can use projections without PyROOT. The same controls apply to a histogram inside a saved canvas.
+
+### Profiles
+
+Select `profile` in [the sample file](examples/browser-demo.root) or in the `detector/calibration` pad. Each `*` shows a bin mean. The vertical line shows the error for the [error option saved by ROOT](https://root.cern/doc/master/classTProfile.html). The plot keeps the full horizontal range. Bins with zero total weight are blank. A bin with a mean of zero and a nonzero total weight has a marker.
+
+To make a profile from a 2D histogram, select `maps/energy`. Press `Shift+P`, then `x` or `y`, then Enter.
+
+| Axis | Horizontal axis | Vertical axis |
+| --- | --- | --- |
+| `x` | Generated energy | Mean measured energy in each bin of generated energy |
+| `y` | Measured energy | Mean generated energy in each bin of measured energy |
+
+The initial profile uses all visible regular bins on the other axis. Type `5` and press Enter to select five bins. Move the highlighted band with the mouse or arrow keys. Press `p` to see the sum for the same band. Press `Shift+P` to return to the profile. Press Backspace or Esc to return to the map.
+
+![The energy map with five Y bins selected and the X profile on the right](docs/images/energy-profile.png)
+
+Like [ROOT's ProfileX and ProfileY](https://root.cern/doc/master/classTH2.html), the browser uses bin centers and weights to calculate the mean and its standard error. A profile filled from the original event coordinates can give a different result. A band one bin wide has only one contributing coordinate, so its error is zero.
+
+Press `i` to see the statistics. A saved profile shows the stored entry count. A live profile shows the effective entry count for the selection. `Filled` counts the bins with a defined mean. Press `s` to save the terminal view. Press Tab in the save prompt to save only the profile as a ROOT plot. Only this second option needs PyROOT.
 
 ### Use log scales
 
@@ -267,6 +309,8 @@ The terminal waits for keyboard input, mouse input, a reader reply, or a signal.
 
 The reader keeps one container, such as the current tree or directory, to reuse its metadata. When you open a saved canvas, the reader loads the canvas and keeps it in memory while you browse its pads. It disables the uproot object and array caches and collects unused objects after each request. Returning to a plot can require another read. For a numeric branch, the reader keeps finite values for the bin count while the chunks fit in a 64 MiB budget. If they exceed the budget, it releases the chunks and reads the baskets again.
 
+The viewer keeps the preview data for each open canvas or pad until you close it. Each preview has a limit of 250,000 histogram cells and graph points in total, 512 objects, and 16 levels of nested pads. These limits do not apply when you select an individual plot.
+
 ### Repeat the measurements
 
 Run the profiler with the project Python interpreter on Linux. It reads process data from `/proc`, starts the viewer in a pseudoterminal, sends keyboard input, and prints one JSON record for each operation. It creates the ROOT file and the PNG outputs in a temporary directory. The `--exports` option needs both [PNG outputs](#save-a-png).
@@ -293,12 +337,14 @@ To run all checks before a release, use `make release-tests`. To see the availab
 | Command | What the test checks |
 | --- | --- |
 | `make unit` | Rust and Python tests for ROOT keys, bins, graph points, errors, statistics, and tree branches. The reader also checks each object in the full sample file. |
-| `make terminal` | Keyboard controls, color modes, branch selection, saved canvas navigation, live projections, asymmetric error bars, the link for unsupported objects, terminal restoration, and both PNG outputs. |
+| `make terminal` | Keyboard controls, color modes, branch selection, saved canvas navigation, live projections, saved and live profiles, asymmetric error bars, the link for unsupported objects, terminal restoration, and both PNG outputs. |
 | `make layout` | Cell positions of axes, tick labels, the palette, statistics boxes, and controls. The matrix covers TH1D and TH2D, all log-axis combinations, three aspect settings, four color modes, and six terminal sizes. Additional cases check long labels, wide characters, prompts during resize, and scrolling at 24×8 and 12×4. |
 | `make integrity` | Input file integrity during navigation, rebinning, changes to the view, export, an export error, normal exit, Ctrl+C, and a failed open. The test uses writable and read-only files and opens them through a symbolic link. |
 | `make fuzz` | Random bin contents, edges, rebin factors, axis settings, and plot dimensions in Rust. The Python reader receives random bytes, truncated and mutated ROOT files, and valid and invalid object paths. Each reader process has limits on time, memory, and output size. |
 | `make monkey` | A random sequence of keystrokes, text, mouse reports, and resizes. The viewer must respond to controls after the sequence and restore the terminal on exit. |
 | `make memory` | Valgrind checks the native viewer during the input integrity sessions. An invalid memory access or a definite or indirect leak fails the test. |
+
+The `TH2` regression tests check which bin contains the center of each terminal cell. They check the pointer position at fixed aspect ratios and the colors of adjacent cells when several bins share a cell. The terminal test moves a band across a single filled bin and compares the highlight with the X and Y projections.
 
 The input audit runs in the test process. It watches the input inode for changes and write access that ends with a close. It also watches the directory entry for removal or replacement. At the end it compares SHA-256, file identity, size, permissions, ownership, link count, and modification and change times. A read can update the access time, so the audit excludes it. Normal viewer sessions have no file watch or checksum calculation.
 

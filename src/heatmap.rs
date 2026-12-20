@@ -67,9 +67,13 @@ impl Palette {
 
     // Only palette indices and fixed glyphs enter this string. File labels use the screen's text path.
     pub fn paint(self, cells: &[Option<u8>]) -> String {
+        self.paint_overlay(cells, &[])
+    }
+
+    pub fn paint_overlay(self, cells: &[Option<u8>], overlay: &[u8]) -> String {
         let mut text = String::new();
         let mut previous = None;
-        for &cell in cells {
+        for (column, &cell) in cells.iter().enumerate() {
             if self != Self::Mono && cell != previous {
                 if let Some(level) = cell {
                     let i = usize::from(level);
@@ -89,7 +93,8 @@ impl Palette {
                     write!(text, "{ResetColor}").unwrap();
                 }
             }
-            text.push(cell.map_or(' ', |v| GLYPHS[v as usize] as char));
+            let mark = overlay.get(column).copied().unwrap_or(b' ');
+            text.push(if mark == b' ' { cell.map_or(' ', |v| GLYPHS[v as usize] as char) } else { mark as char });
             previous = cell;
         }
         if self != Self::Mono && previous.is_some() { write!(text, "{ResetColor}").unwrap(); }
@@ -128,11 +133,16 @@ impl MapAxis {
     }
 
     fn band(self, edges: &[f64], bins: Range<usize>) -> Range<usize> {
-        if !self.uniform { return self.scale.span(edges[bins.start], edges[bins.end], self.cells); }
-        // Round the physical width once. Rounding both ends separately makes a moving strip flicker.
         let total = edges.len() - 1;
+        let first = self.scale.span(edges[bins.start], edges[bins.start + 1], self.cells).start;
+        // A fixed aspect ratio can leave different numbers of cells for equal bins. Match their actual spans.
+        if !self.uniform || self.cells >= total {
+            let last = self.scale.span(edges[bins.end - 1], edges[bins.end], self.cells).end;
+            return first..last;
+        }
+        // In a compressed uniform grid round the width once, so the strip does not flicker as it moves.
         let width = ((bins.len() * self.cells + total / 2) / total).max(1);
-        let start = self.scale.span(edges[bins.start], edges[bins.start + 1], self.cells).start.min(self.cells - width);
+        let start = first.min(self.cells - width);
         start..start + width
     }
 }
@@ -209,15 +219,36 @@ impl BinSpans {
         }).collect();
         Self { first: bins.start, cells, spans }
     }
+
+    // If the last selected bin moved into the strip, its old cell must show only the remaining bins.
+    fn uncovered(&self, axis: MapAxis, edges: &[f64]) -> Option<Self> {
+        let first = self.first + self.spans.len();
+        let end = axis.scale.span(edges[first - 1], edges[first], axis.cells).end;
+        if end <= self.cells.end { return None; }
+        let cells = self.cells.end..end;
+        let spans = edges[first..].windows(2).map_while(|pair| {
+            let span = axis.scale.span(pair[0], pair[1], axis.cells);
+            if span.start >= end { return None; }
+            Some(span.start.saturating_sub(cells.start)..span.end.min(end) - cells.start)
+        }).collect();
+        Some(Self { first, cells, spans })
+    }
 }
 
-// A cached map cell can contain a peak from outside the selected bins. Repaint only the strip from the original data.
-pub fn map_band(map: &Heatmap, band: Band, x: MapAxis, y: MapAxis, z: Axis) -> MapBand {
+// Repaint from the source bins. The cached map may contain peaks from both sides of the selection.
+pub fn map_band(map: &Heatmap, band: Band, x: MapAxis, y: MapAxis, z: Axis) -> (MapBand, Option<MapBand>) {
     let bins = band.first..band.end(map);
     let xs = BinSpans::new(x, &map.x_edges, (band.direction == Direction::Y).then_some(bins.clone()));
     let ys = BinSpans::new(y, &map.y_edges, (band.direction == Direction::X).then_some(bins));
-    let (levels, _) = raster(map, &xs, &ys, z, false);
-    MapBand { left: xs.cells.start, top: y.cells - ys.cells.end, width: xs.cells.len(), levels }
+    let region = |xs: &BinSpans, ys: &BinSpans, show_zeros| {
+        let (levels, _) = raster(map, xs, ys, z, show_zeros);
+        MapBand { left: xs.cells.start, top: y.cells - ys.cells.end, width: xs.cells.len(), levels }
+    };
+    let adjacent = match band.direction {
+        Direction::X => ys.uncovered(y, &map.y_edges).map(|rows| region(&xs, &rows, z.low < 0.)),
+        Direction::Y => xs.uncovered(x, &map.x_edges).map(|cols| region(&cols, &ys, z.low < 0.)),
+    };
+    (region(&xs, &ys, false), adjacent)
 }
 
 fn raster(map: &Heatmap, xs: &BinSpans, ys: &BinSpans, z: Axis, show_zeros: bool) -> (Vec<Option<u8>>, Vec<bool>) {
@@ -256,6 +287,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn th2_shared_edges_do_not_paint_neighboring_bins() {
+        // The original energy map had 40 by 32 bins. Alternate empty and filled bins to expose a spill on either axis.
+        let (nx, ny) = (40, 32);
+        let map = Heatmap {
+            x_edges: (0..=nx).map(|i| 1. + i as f64 * 0.2).collect(),
+            y_edges: (0..=ny).map(|i| 1. + i as f64 * 0.25).collect(),
+            values: (0..nx * ny).map(|i| if (i % nx + i / nx) % 2 == 0 { 7. } else { 0. }).collect(),
+            ..Heatmap::default()
+        };
+        // Use exact cell centers as the reference, independent of the renderer's floating-point edge rounding.
+        for (width, height) in [(61, 33), (74, 47), (93, 64), (117, 83)] {
+            let view = grid(&map, width, height, Scales::default()).unwrap();
+            let cols = view.x.cells;
+            for row in 0..height {
+                let y = (2 * (height - 1 - row) + 1) * ny / (2 * height);
+                for col in 0..cols {
+                    let x = (2 * col + 1) * nx / (2 * cols);
+                    let index = row * cols + col;
+                    let occupied = map.values[y * nx + x] != 0.;
+                    assert_eq!(view.levels[index], occupied.then_some(7), "grid {cols}x{height}, cell ({col},{row}), bin ({x},{y})");
+                    assert_eq!(view.filled[index], occupied);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn th2_fixed_aspect_band_matches_the_bins_under_the_pointer() {
+        // A fixed aspect ratio can leave four or five cells for three bins. The middle bin then spans two cells or one.
+        for bins in 2..=40 {
+            let edges: Vec<_> = (0..=bins).map(|i| 1. + i as f64 * 0.2).collect();
+            for cells in bins..=3 * bins {
+                let axis = MapAxis::new(Axis::edges(&edges, false).unwrap(), &edges, cells, false);
+                for cell in 0..cells {
+                    let expected = (2 * cell + 1) * bins / (2 * cells);
+                    assert_eq!(axis.bin_at(&edges, cell), expected);
+                    let strip = axis.band(&edges, expected..expected + 1);
+                    assert!(strip.contains(&cell), "{bins} bins, {cells} cells, pointer at {cell}, strip {strip:?}");
+                    assert!(strip.into_iter().all(|i| (2 * i + 1) * bins / (2 * cells) == expected));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn th2_compressed_band_moves_the_peak_once_and_preserves_its_neighbor() {
+        // Bins 2 and 3 share the second cell. Selecting bins 1-2 moves the peak into the first cell.
+        let edges = vec![0., 1., 2., 3.];
+        let axis = MapAxis::new(Axis::edges(&edges, false).unwrap(), &edges, 2, true);
+        for neighbor in [0., 3.] {
+            let map = Heatmap {
+                x_edges: edges.clone(), y_edges: edges.clone(),
+                values: vec![0., 0., 0., 0., 9., neighbor, 0., neighbor, 0.], ..Heatmap::default()
+            };
+            let (_, _, z) = map_axes(&map, Scales::default()).unwrap();
+            for direction in [Direction::X, Direction::Y] {
+                let band = Band { direction, first: 0, width: 2 };
+                let (strip, adjacent) = map_band(&map, band, axis, axis, z);
+                let adjacent = adjacent.unwrap();
+                let projection = crate::projection::project(&map, direction, 0, 2).unwrap();
+                assert_eq!(projection.values, [0., 9., neighbor]);
+                let remaining = (neighbor > 0.).then_some(2);
+                if direction == Direction::X {
+                    assert_eq!((strip.top, adjacent.top), (1, 0));
+                    assert_eq!(strip.levels, [None, Some(7)]);
+                    assert_eq!(adjacent.levels, [None, remaining]);
+                } else {
+                    assert_eq!((strip.left, adjacent.left), (0, 1));
+                    assert_eq!(strip.levels, [Some(7), None]);
+                    assert_eq!(adjacent.levels, [remaining, None]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn regular_bands_have_constant_thickness_and_follow_the_pointer() {
         let edges: Vec<_> = (0..=40).map(|i| 1.0 + i as f64 * 0.2).collect();
         let axis = Axis::edges(&edges, false).unwrap();
@@ -286,13 +393,13 @@ mod tests {
         let axes = map_axes(&map, Scales::default()).unwrap();
         let view = map_grid(&map, 25, 2, axes, true);
         let empty = Band { direction: Direction::X, first: 0, width: 1 };
-        let strip = map_band(&map, empty, view.x, view.y, axes.2);
+        let (strip, _) = map_band(&map, empty, view.x, view.y, axes.2);
         assert!(strip.levels.iter().all(Option::is_none));
-        let next = map_band(&map, Band { first: 1, ..empty }, view.x, view.y, axes.2);
+        let (next, _) = map_band(&map, Band { first: 1, ..empty }, view.x, view.y, axes.2);
         assert_eq!(strip.top, next.top);
         assert_eq!(next.levels[0], Some(7));
         map.occupied_zeros = vec![1];
-        let weighted = map_band(&map, empty, view.x, view.y, axes.2);
+        let (weighted, _) = map_band(&map, empty, view.x, view.y, axes.2);
         assert!(weighted.levels[0].is_none() && weighted.levels.last().unwrap().is_some());
     }
 

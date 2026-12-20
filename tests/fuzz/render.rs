@@ -3,7 +3,7 @@ use crate::graph::graph_chart;
 use crate::heatmap::{map_axes, map_band, map_grid};
 use crate::live::Band;
 use crate::plot::{chart, one_axes};
-use crate::projection::{project, Direction};
+use crate::projection::{profile, project, Direction};
 use crate::reader::{Graph, Heatmap, Histogram};
 use crate::ticks::AxisStyle;
 use std::env;
@@ -79,20 +79,41 @@ fn check_case(seed: u64) {
     let map = Heatmap {
         title: String::new(), x_label: String::new(), y_label: String::new(), z_label: String::new(),
         x_edges: hist.edges, y_edges: rng.edges(ny), values: (0..nx * ny).map(|_| rng.value()).collect(),
-        styles: [rng.style(), rng.style(), rng.style()], ..Heatmap::default()
+        styles: [rng.style(), rng.style(), rng.style()], sumw2: vec![1.; (nx + 2) * (ny + 2)], ..Heatmap::default()
     };
     // Sum individual source cells as a reference, including bands clipped at the top or right.
     for (direction, length, across) in [(Direction::X, nx, ny), (Direction::Y, ny, nx)] {
         let first = seed as usize % across;
         let band = 1 + (seed >> 32) as usize % across;
         let projection = project(&map, direction, first, band).unwrap();
+        let centers = direction.edges(&map);
         let mut expected = vec![0.; length];
+        let mut weighted = vec![0.; length];
         for (i, &value) in map.values.iter().enumerate() {
             let (x, y) = (i % nx, i / nx);
             let (bin, row) = if direction == Direction::X { (x, y) } else { (y, x) };
-            if (first..first + band).contains(&row) { expected[bin] += value; }
+            if (first..first + band).contains(&row) {
+                expected[bin] += value;
+                weighted[bin] += value * (centers[row] + centers[row + 1]) / 2.;
+            }
         }
         assert_eq!(projection.values, expected);
+        let g = profile(&map, direction, first, band).unwrap();
+        assert_eq!(g.profile.as_ref().unwrap().edges, projection.edges);
+        let occupied = expected.iter().enumerate().filter(|(_, w)| **w != 0.);
+        assert_eq!(g.x.len(), occupied.clone().count());
+        let scale = centers[0].abs().max(centers[across].abs());
+        for (point, (bin, &w)) in occupied.enumerate() {
+            assert_eq!(g.x[point], (projection.edges[bin] + projection.edges[bin + 1]) / 2.);
+            assert!((g.y[point] - weighted[bin] / w).abs() <= scale * 1e-10);
+            assert!(g.ey_low[point].is_finite() && g.ey_low[point] >= 0.);
+        }
+        let scales = direction.projected_scales(scales);
+        if let Ok((x, y)) = g.axes(scales) {
+            let chart = graph_chart(&g, width, height, x, y);
+            assert!(chart.visible > 0 && chart.visible <= g.x.len());
+            assert!(chart.lines.iter().all(|line| line.len() == width));
+        }
     }
     let has_z = map.values.iter().enumerate().any(|(i, &v)| v > 0.0 && (!scales.x || map.x_edges[i % nx + 1] > 0.0)
                                                                        && (!scales.y || map.y_edges[i / nx + 1] > 0.0));
@@ -110,7 +131,7 @@ fn check_case(seed: u64) {
             let cell = seed as usize % axis.cells;
             let first = axis.bin_at(edges, cell);
             let band = Band { direction, first, width: 1 + (seed >> 8) as usize % (edges.len() - 1) };
-            let strip = map_band(&map, band, grid.x, grid.y, z);
+            let (strip, _) = map_band(&map, band, grid.x, grid.y, z);
             let rows = strip.levels.len() / strip.width;
             assert!(strip.left + strip.width <= columns && strip.top + rows <= height);
             let pointer = if direction == Direction::X { height - 1 - cell } else { cell };

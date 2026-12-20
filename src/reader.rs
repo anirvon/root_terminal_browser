@@ -30,8 +30,8 @@ pub struct Node {
 }
 
 impl Node {
-    pub fn is_directory(&self) -> bool {
-        self.kind == Kind::Container && matches!(self.classname.as_str(), "TDirectory" | "TDirectoryFile")
+    pub fn opens_manually(&self) -> bool {
+        self.kind == Kind::Container && matches!(self.classname.as_str(), "TDirectory" | "TDirectoryFile" | "TCanvas")
     }
 }
 
@@ -63,10 +63,19 @@ pub struct AxisStats {
     pub std_dev: f64,
 }
 
+// A profile has a fixed bin range even when the first or last bins are empty.
+#[derive(Deserialize, Serialize)]
+pub struct ProfileInfo {
+    pub edges: Vec<f64>,
+    pub entries: f64,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Graph {
     pub classname: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileInfo>,
     pub title: String,
     pub x_label: String,
     pub y_label: String,
@@ -114,7 +123,7 @@ pub struct Heatmap {
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum Reply {
-    Listing { nodes: Vec<Node>, detail: String, root_version: Option<String> },
+    Listing { nodes: Vec<Node>, detail: String, root_version: Option<String>, canvas: Option<Box<crate::canvas::Canvas>> },
     Plot { histogram: Histogram, binary_lengths: Option<[usize; 3]> },
     Map { heatmap: Heatmap, binary_values: Option<usize>, projection_lengths: Option<[usize; 2]> },
     Graph { graph: Box<Graph>, binary_lengths: Option<[usize; 6]> },
@@ -177,7 +186,14 @@ fn read_reply(input: &mut impl BufRead) -> io::Result<Reply> {
         let sizes = binary_lengths.unwrap_or_else(|| std::array::from_fn(|i| columns[i].len()));
         let n = sizes[0];
         let errors = if g.classname == "TGraph" { 0 } else { n };
-        if n == 0 || sizes != [n, n, errors, errors, errors, errors] || (binary_lengths.is_some() && columns.iter().any(|v| !v.is_empty())) {
+        if let Some(profile) = &g.profile {
+            if g.classname != "TProfile" || profile.edges.len() < 2 || n >= profile.edges.len() || profile.edges.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid profile bin edges or point count."));
+            }
+        } else if n == 0 || g.classname == "TProfile" {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Missing graph points or profile bin edges."));
+        }
+        if sizes != [n, n, errors, errors, errors, errors] || (binary_lengths.is_some() && columns.iter().any(|v| !v.is_empty())) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Graph arrays do not match the point count."));
         }
         if binary_lengths.is_some() {

@@ -103,6 +103,9 @@ def canvas_image(request, script):
     if "graph" in request:
         graph = request["graph"]
         count = len(graph["x"])
+        if graph["classname"] == "TProfile":
+            profile = graph["profile"]
+            return image, f"TProfile   Bins {len(profile['edges']) - 1}   Occupied {count}   Entries {profile['entries']:g}"
         points = "1 point" if count == 1 else f"{count} points"
         return image, f"{graph['classname']}   {points}   Non-finite {graph['skipped']}"
     h = request["histogram"]

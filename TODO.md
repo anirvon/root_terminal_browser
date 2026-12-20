@@ -4,10 +4,13 @@
 
 - [x] Open a saved `TCanvas` as a group. Let the user open each `TPad` and select its histograms and graphs.
 - [x] Keep the order of objects in each pad. Show the class and the project link for each unsupported object.
+- [x] Preview the saved pad layout and show several plots on the same axes.
 
 ## Other 1D and 2D objects
 
-- [ ] Show the bin means and errors of a `TProfile`. Use a color map for a `TProfile2D`. Keep empty bins distinct from bins with a mean of zero.
+- [x] Show the bin means and errors of a saved `TProfile`. Keep empty bins distinct from bins with a mean of zero.
+- [x] Show an X or Y profile of a selected band of a 2D histogram.
+- [ ] Use a color map for a `TProfile2D`. Keep empty bins distinct from bins with a mean of zero.
 - [ ] Show a `TEfficiency` with its lower and upper errors.
 - [ ] Open `THStack`, `TList`, and `TObjArray` as groups.
 

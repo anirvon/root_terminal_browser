@@ -1,5 +1,17 @@
 # Release history
 
+## 0.5.0
+
+- Move past a saved `TCanvas` without opening it. Press Enter or Right to open it and see its object count.
+- Preview the pads of a saved canvas together. Compare plots on the same axes in a pad. Try `detector` and `energy_overlay` in the sample file.
+- Try the `std::vector<double>` branch `trees/Events/hit_energy_GeV` in the sample file.
+- Press Backspace or Esc to leave a live profile or projection, close file information, or go back in the navigator.
+- Select a saved `TProfile` in a ROOT file or canvas to see bin means and error bars. Empty bins stay blank.
+- Press `Shift+P` on a 2D histogram to see its X or Y profile. Press `p` to see the projection of the same band.
+- Save the terminal view or the profile alone as a PNG.
+- Try the saved profile in the [sample file](examples/browser-demo.root) and in its `detector/calibration` pad.
+- Fixed a highlight that could miss the pointer at a fixed aspect ratio. A peak that moves into a narrow band now appears only once.
+
 ## 0.4.0
 
 - Press `p` on a 2D histogram to project a band onto X or Y. Move the band with the mouse or arrow keys. Change its width while you view the projection.

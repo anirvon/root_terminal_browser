@@ -43,10 +43,10 @@ def check_frame(frame, width, height, is_map, bins=5):
     assert lines[1] == "-" * split + "+" + "-" * (width - split - 1), frame
     assert all("|" in line and wcswidth(line[:line.index("|")]) == split for line in lines[2:-2]), frame
     assert "Objects" in frame and any(line.startswith(">") for line in lines[2:-2]), frame
-    plot_keys = ["a aspect", "x/y/z log", "0 linear", "p project", "s PNG"] if is_map else [
+    plot_keys = ["a aspect", "x/y/z log", "0 linear", "p project", "P profile", "s PNG"] if is_map else [
         "a aspect", "r rebin", "u undo", "U reset", "x/y log", "0 linear", "s PNG"]
-    if not is_map and width < len("|".join(plot_keys)):
-        plot_keys[0], plot_keys[-2] = "a ratio", "0 lin"
+    if width < len("|".join(plot_keys)):
+        plot_keys[0], plot_keys[plot_keys.index("0 linear")] = "a ratio", "0 lin"
     assert [pair.strip() for pair in lines[-2].split("|")] == plot_keys, frame
     assert [pair.strip() for pair in lines[-1].split("|")] == ["Arrows browse", "I info", "q quit"], frame
     if is_map:

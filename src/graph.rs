@@ -50,6 +50,7 @@ impl Graph {
     }
 
     pub fn axes(&self, scales: Scales) -> Result<(Axis, Axis), &'static str> {
+        if self.profile.is_some() && self.x.is_empty() { return Err("No defined bin means."); }
         let (mut x, mut y) = (Bounds::new(scales.x), Bounds::new(scales.y));
         for (i, point) in self.points(scales.x, scales.y) {
             x.include(point.0);
@@ -70,7 +71,16 @@ impl Graph {
                 _ => "This graph has no points.",
             });
         }
-        Ok((x.axis(), y.axis()))
+        let x_axis = match &self.profile {
+            Some(p) => {
+                let mut axis = Axis::edges(&p.edges, scales.x).ok_or("Log X needs a positive range.")?;
+                // A bin that crosses zero can have a small positive center below the default log limit.
+                if scales.x { axis.low = axis.low.min(x.low); }
+                axis
+            }
+            None => x.axis(),
+        };
+        Ok((x_axis, y.axis()))
     }
 }
 
@@ -81,10 +91,7 @@ pub struct GraphChart {
     pub visible: usize,
 }
 
-pub fn graph_chart(graph: &Graph, width: usize, height: usize, x: Axis, y: Axis) -> GraphChart {
-    let yr = Ruler::y_axis(y, graph.styles[1], height);
-    let gutter = yr.label_width() + 2;
-    let columns = width.saturating_sub(gutter).max(1);
+pub fn graph_cells(graph: &Graph, columns: usize, height: usize, x: Axis, y: Axis) -> (Vec<u8>, usize) {
     let mut cells = vec![b' '; columns * height];
     // The first X tick and the lowest Y tick are on the axis spines. Keep markers inside the data area.
     let col = |value| ((x.position(value) * columns as f64).round() as usize).saturating_sub(1).min(columns - 1);
@@ -106,6 +113,14 @@ pub fn graph_chart(graph: &Graph, width: usize, height: usize, x: Axis, y: Axis)
         }
         cells[cy * columns + cx] = b'*';
     }
+    (cells, visible)
+}
+
+pub fn graph_chart(graph: &Graph, width: usize, height: usize, x: Axis, y: Axis) -> GraphChart {
+    let yr = Ruler::y_axis(y, graph.styles[1], height);
+    let gutter = yr.label_width() + 2;
+    let columns = width.saturating_sub(gutter).max(1);
+    let (cells, visible) = graph_cells(graph, columns, height, x, y);
     let filled = cells.iter().map(|&cell| cell != b' ').collect();
     let mut lines = Vec::with_capacity(height + 2);
     for (row, data) in cells.chunks_exact(columns).enumerate() {
@@ -120,6 +135,25 @@ pub fn graph_chart(graph: &Graph, width: usize, height: usize, x: Axis, y: Axis)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_keeps_empty_outer_bins_and_draws_a_zero_mean() {
+        let graph = Graph {
+            profile: Some(crate::reader::ProfileInfo { edges: vec![0., 1., 2., 3., 4., 5.], entries: 4. }),
+            x: vec![1.5, 3.5], y: vec![0., 2.], ex_low: vec![0.; 2], ex_high: vec![0.; 2],
+            ey_low: vec![1., 0.5], ey_high: vec![1., 0.5], ..Default::default()
+        };
+        let (x, y) = graph.axes(Scales::default()).unwrap();
+        assert_eq!((x.low, x.high), (0., 5.));
+        assert!(y.low < -1. && y.high > 2.5);
+        let chart = graph_chart(&graph, 60, 20, x, y);
+        assert_eq!(chart.visible, 2);
+        let data: String = chart.lines[..20].iter().map(|line| &line[chart.gutter..]).collect();
+        assert_eq!(data.matches('*').count(), 2);
+        assert!(data.contains('|') && !data.contains('-'));
+        let (x, y) = graph.axes(Scales { x: false, y: true, z: false }).unwrap();
+        assert_eq!(graph_chart(&graph, 60, 20, x, y).visible, 1);
+    }
 
     #[test]
     fn markers_and_error_endpoints_align_with_y_ticks_at_half_rows() {

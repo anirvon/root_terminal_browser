@@ -1,14 +1,29 @@
 use crate::browser::{Browser, Scales, View};
 use crate::plot::Axis;
-use crate::projection::{project, Direction};
+use crate::projection::{profile, project, Direction};
 use crate::reader::Heatmap;
 use crossterm::event::KeyCode;
 use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
-pub enum ProjectionInput {
-    Axis,
-    Width { direction: Direction, digits: String, invalid: bool },
+#[derive(Clone, Copy, PartialEq)]
+pub enum Operation { Projection, Profile }
+
+impl Operation {
+    pub fn name(self) -> &'static str {
+        match self { Self::Projection => "Projection", Self::Profile => "Profile" }
+    }
+
+    pub fn default_width(self, direction: Direction, map: &Heatmap, scales: Scales) -> usize {
+        match self { Self::Projection => 1, Self::Profile => direction.visible_bins(map, scales).len() }
+    }
+}
+
+pub struct ProjectionInput {
+    pub operation: Operation,
+    pub direction: Option<Direction>,
+    pub digits: String,
+    pub invalid: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -19,6 +34,7 @@ pub struct Band {
 }
 
 pub struct LiveProjection {
+    pub operation: Operation,
     pub band: Band,
     pub view: View,
     pub follow_mouse: bool,
@@ -54,6 +70,11 @@ impl Band {
 
     pub fn end(self, map: &Heatmap) -> usize { (self.first + self.width).min(self.direction.edges(map).len() - 1) }
 
+    pub fn covers_axis(self, map: &Heatmap, scales: Scales) -> bool {
+        let visible = self.direction.visible_bins(map, scales);
+        self.first == visible.start && self.width >= visible.len()
+    }
+
     pub fn label(self, map: &Heatmap) -> String {
         let (axis, first, last) = (self.direction.summed_axis(), self.first + 1, self.end(map));
         if first == last { format!("{axis} bin {first}") } else { format!("{axis} bins {first}-{last}") }
@@ -73,18 +94,19 @@ impl Band {
 }
 
 impl Browser {
-    pub fn update_band(&mut self, band: Band) -> bool {
+    pub fn update_band(&mut self, operation: Operation, band: Band) -> bool {
         let View::Map(map) = &self.view else { return false };
-        if self.projection.as_ref().is_some_and(|live| live.band == band) { return false; }
-        let view = match project(map, band.direction, band.first, band.width) {
-            Ok(histogram) => View::Plot(vec![histogram]),
-            Err(error) => View::Message(error.into()),
-        };
+        if self.projection.as_ref().is_some_and(|live| live.operation == operation && live.band == band) { return false; }
+        let view = match operation {
+            Operation::Projection => project(map, band.direction, band.first, band.width).map(|h| View::Plot(vec![h])),
+            Operation::Profile => profile(map, band.direction, band.first, band.width).map(|g| View::Graph(Box::new(g))),
+        }.unwrap_or_else(|error| View::Message(error.into()));
         if let Some(live) = &mut self.projection {
+            live.operation = operation;
             live.band = band;
             live.view = view;
         } else {
-            self.projection = Some(LiveProjection { band, view, follow_mouse: true, show_stats: self.show_stats });
+            self.projection = Some(LiveProjection { operation, band, view, follow_mouse: true, show_stats: self.show_stats });
         }
         self.notice.clear();
         true
@@ -100,26 +122,31 @@ impl Browser {
             _ => None,
         };
         if let Some(input) = &mut self.projection_input {
+            let operation = input.operation;
             if key == KeyCode::Esc {
                 self.projection_input = None;
             } else if let Some(direction) = direction {
-                *input = ProjectionInput::Width { direction, digits: String::new(), invalid: false };
-            } else if let ProjectionInput::Width { direction, digits, invalid } = input {
+                input.direction = Some(direction);
+                input.digits.clear();
+                input.invalid = false;
+            } else if let Some(direction) = input.direction {
+                let digits = &mut input.digits;
                 match key {
-                    KeyCode::Char(c) if c.is_ascii_digit() && digits.len() < 20 => { digits.push(c); *invalid = false; }
-                    KeyCode::Backspace => { digits.pop(); *invalid = false; }
+                    KeyCode::Char(c) if c.is_ascii_digit() && digits.len() < 20 => { digits.push(c); input.invalid = false; }
+                    KeyCode::Backspace => { digits.pop(); input.invalid = false; }
                     KeyCode::Enter => {
-                        let width = if digits.is_empty() { 1 } else { digits.parse().unwrap_or(0) };
+                        let width = if digits.is_empty() { operation.default_width(direction, map, self.scales) } else { digits.parse().unwrap_or(0) };
                         if width == 0 || width >= direction.edges(map).len() {
-                            *invalid = true;
+                            input.invalid = true;
                             digits.clear();
                         } else {
-                            let mut band = Band::centered(*direction, width, map, self.scales);
+                            let mut band = Band::centered(direction, width, map, self.scales);
                             if let Some(live) = &self.projection {
-                                if live.band.direction == *direction { band.first = live.band.first; }
+                                let full = operation == Operation::Profile && (band.covers_axis(map, self.scales) || live.band.covers_axis(map, self.scales));
+                                if live.band.direction == direction && !full { band.first = live.band.first; }
                             }
                             self.projection_input = None;
-                            self.update_band(band);
+                            self.update_band(operation, band);
                         }
                     }
                     _ => (),
@@ -127,23 +154,28 @@ impl Browser {
             }
             return true;
         }
-        if key == KeyCode::Char('p') {
+        if let KeyCode::Char(c @ ('p' | 'P')) = key {
+            let operation = if c == 'P' { Operation::Profile } else { Operation::Projection };
             if let Err(message) = crate::heatmap::map_axes(map, self.scales) {
                 self.notice = message.into();
+            } else if let Some(live) = self.projection.as_ref().filter(|live| live.operation != operation) {
+                self.update_band(operation, live.band);
             } else {
-                self.projection_input = Some(ProjectionInput::Axis);
+                self.projection_input = Some(ProjectionInput { operation, direction: None, digits: String::new(), invalid: false });
             }
             return true;
         }
         let Some(live) = &mut self.projection else { return false };
+        let operation = live.operation;
         let mut band = live.band;
         let visible = band.direction.visible_bins(map, self.scales);
+        let full = operation == Operation::Profile && band.covers_axis(map, self.scales);
         match key {
-            KeyCode::Esc => self.projection = None,
+            KeyCode::Esc | KeyCode::Backspace => self.projection = None,
             KeyCode::Char('i') => live.show_stats = !live.show_stats,
             KeyCode::Char(' ') => live.follow_mouse = !live.follow_mouse,
             KeyCode::Char(c) if c.is_ascii_digit() => {
-                self.projection_input = Some(ProjectionInput::Width { direction: band.direction, digits: c.to_string(), invalid: false });
+                self.projection_input = Some(ProjectionInput { operation, direction: Some(band.direction), digits: c.to_string(), invalid: false });
             }
             _ => {
                 let horizontal = band.direction == Direction::X;
@@ -159,13 +191,15 @@ impl Browser {
                     _ => {
                         let Some(axis) = direction else { return true };
                         if axis == band.direction { return true; }
-                        let width = band.width.min(axis.edges(map).len() - 1);
-                        self.update_band(Band::centered(axis, width, map, self.scales));
+                        let width = if full { axis.visible_bins(map, self.scales).len() } else { band.width.min(axis.edges(map).len() - 1) };
+                        self.update_band(operation, Band::centered(axis, width, map, self.scales));
                         return true;
                     }
                 }
                 band.first = band.first.clamp(visible.start, visible.end - 1);
-                self.update_band(band);
+                if full && band.width == live.band.width { return true; }
+                if operation == Operation::Profile && band.width >= visible.len() { band.first = visible.start; }
+                self.update_band(operation, band);
             }
         }
         true

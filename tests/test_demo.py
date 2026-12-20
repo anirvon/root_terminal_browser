@@ -4,13 +4,36 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 import unittest
+
+import awkward as ak
+import numpy as np
+import uproot
 
 from input_integrity import unchanged_input
 from test_reader import load_reader
 
 
 class DemoTest(unittest.TestCase):
+    def test_vector_of_hit_energies(self):
+        sample = Path(__file__).resolve().parents[1] / "examples/browser-demo.root"
+        reader = load_reader()
+        with unchanged_input(sample), uproot.open(sample, array_cache=None) as root:
+            tree = root["trees/Events"]
+            branch = tree["hit_energy_GeV"]
+            self.assertEqual(branch.typename, "std::vector<double>")
+            energies = branch.array()
+            np.testing.assert_array_equal(ak.num(energies), tree["n_hits"].array())
+            np.testing.assert_allclose(ak.sum(energies, axis=1), tree["energy_GeV"].array())
+            values = ak.to_numpy(ak.flatten(energies))
+            histogram = reader.branch_histogram(branch, Event())
+            self.assertEqual(histogram, reader.branch_histogram(branch, Event(), cache_bytes=0))
+            self.assertEqual((histogram["entries"], histogram["finite"], histogram["skipped"]), (tree.num_entries, len(values), 0))
+            np.testing.assert_array_equal(histogram["values"], np.histogram(values, bins=histogram["edges"])[0])
+            self.assertAlmostEqual(histogram["stats"]["mean"], values.mean())
+            self.assertAlmostEqual(histogram["stats"]["std_dev"], values.std())
+
     def test_browser_demo(self):
         project = Path(__file__).resolve().parents[1]
         sample = project / "examples/browser-demo.root"
@@ -44,9 +67,11 @@ class DemoTest(unittest.TestCase):
                         seen.add(classname)
                         if kind == "container":
                             pending.append((path, reply["nodes"]))
-                            if classname == "TCanvas":
+                            if path == ["detector;1"]:
                                 pads = ["spectrum", "correlation", "waveform", "voltage", "calibration", "comparison"]
                                 self.assertEqual([child["name"] for child in reply["nodes"]], pads)
+                            elif path == ["energy_overlay;1"]:
+                                self.assertEqual([child["name"] for child in reply["nodes"]], ["generated", "measured", "legend"])
                         elif kind == "graph":
                             graph = reply["graph"]
                             self.assertGreater(len(graph["x"]), 1)
@@ -63,10 +88,16 @@ class DemoTest(unittest.TestCase):
                 proc.stdin.close()
         self.assertEqual(proc.returncode, 0)
         self.assertFalse(supported - seen, supported - seen)
-        self.assertEqual(unsupported, {"TLine", "TLegend", "TProfile", "TObjString"})
+        self.assertEqual(unsupported, {"TLine", "TLegend", "TObjString"})
         # Compare the complete plots, including their titles, statistics and error arrays.
         originals = [("spectra;1", "energy;1"), ("maps;1", "energy;1"), ("graphs;1", "pulse;1"), ("graphs;1", "gain;1"), ("response;1",)]
         for index, path in enumerate(originals):
             self.assertEqual(plots["detector;1", index, 0], plots[path], path)
+        self.assertEqual(plots["detector;1", 4, 1], plots["profile;1",])
+        self.assertEqual(plots["profile;1",]["graph"]["profile"]["entries"], 2048)
+        generated, measured = (plots["energy_overlay;1", i]["histogram"] for i in range(2))
+        self.assertEqual(generated["edges"], measured["edges"])
+        self.assertEqual(measured["values"], plots["spectra;1", "energy;1"]["histogram"]["values"])
+        self.assertNotEqual(generated["values"], measured["values"])
         for index in range(2):
             self.assertEqual(plots["detector;1", 5, 0, index], plots["graphs;1", "channels;1", index])

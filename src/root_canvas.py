@@ -83,7 +83,8 @@ def draw_graph(ROOT, graph, axes):
 
     if graph["classname"] == "TGraphAsymmErrors":
         points = ROOT.TGraphAsymmErrors(count, x, y, *errors("ex_low", "ex_high", "ey_low", "ey_high"))
-    elif graph["classname"] == "TGraphErrors":
+    elif graph["classname"] in ("TGraphErrors", "TProfile"):
+        # Draw only occupied profile bins. Keep their errors and any means equal to zero.
         points = ROOT.TGraphErrors(count, x, y, *errors("ex_low", "ey_low"))
     else:
         points = ROOT.TGraph(count, x, y)

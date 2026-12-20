@@ -1,4 +1,5 @@
 use crate::reader::{AxisStats, Graph, Heatmap, Histogram, Kind, Node, Reader, Reply};
+use crate::canvas::Canvas;
 use crate::export::{Frame, SavePrompt};
 use crate::heatmap::map_axes;
 use crate::live::{LiveProjection, ProjectionInput};
@@ -13,19 +14,20 @@ pub struct Row {
     pub depth: usize,
     pub expanded: bool,
     detail: Option<String>,
+    canvas: Option<Box<Canvas>>,
 }
 
 impl Row {
     fn group_view(&self) -> View {
-        if self.node.is_directory() {
+        if self.node.opens_manually() {
             let summary = match self.node.object_count {
                 Some(1) => "1 object".into(),
                 Some(n) => format!("{n} objects"),
                 None => self.node.classname.clone(),
             };
-            let hint = if self.expanded { "Press Enter, Left or Backspace to close this directory." }
-                       else { "Press Enter or Right to open this directory." };
-            return View::Message(format!("{summary}. {hint}"));
+            let group = if self.node.classname == "TCanvas" { "canvas" } else { "directory" };
+            let hint = if self.expanded { "Press Enter, Left, Backspace or Esc to close" } else { "Press Enter or Right to open" };
+            return View::Message(format!("{summary}. {hint} this {group}."));
         }
         View::Message(self.detail.as_ref().unwrap_or(&self.node.classname).clone())
     }
@@ -103,11 +105,12 @@ impl View {
             View::Graph(g) => {
                 axis(["Mean x", "Std Dev x"], g.stats[0]);
                 axis(["Mean y", "Std Dev y"], g.stats[1]);
-                g.x.len().to_string()
+                g.profile.as_ref().map_or_else(|| g.x.len().to_string(), |p| entry_count(p.entries))
             }
             View::Message(_) | View::Unsupported(_) => return None,
         };
-        fields.insert(0, (if matches!(self, View::Graph(_)) { "Points" } else { "Entries" }, entries));
+        let points = matches!(self, View::Graph(g) if g.profile.is_none());
+        fields.insert(0, (if points { "Points" } else { "Entries" }, entries));
         Some(StatsBox { fields })
     }
 }
@@ -179,7 +182,11 @@ impl Browser {
     }
 
     fn rows_at(nodes: Vec<Node>, depth: usize) -> impl Iterator<Item = Row> {
-        nodes.into_iter().map(move |node| Row { node, depth, expanded: false, detail: None })
+        nodes.into_iter().map(move |node| Row { node, depth, expanded: false, detail: None, canvas: None })
+    }
+
+    pub fn canvas(&self) -> Option<&Canvas> {
+        self.rows.get(self.selected)?.canvas.as_deref()
     }
 
     // The visible rows are in preorder. Walk back one level at a time to find the selected path.
@@ -211,6 +218,7 @@ impl Browser {
         }
         self.rows.drain(index + 1..index + 1 + children);
         self.rows[index].expanded = false;
+        self.rows[index].canvas = None;
     }
 
     fn path(&self) -> Vec<Value> {
@@ -228,7 +236,7 @@ impl Browser {
 
     pub fn select_current(&mut self, reader: &mut Reader) -> io::Result<()> {
         let Some(row) = self.rows.get(self.selected) else { return Ok(()) };
-        self.open_requested = row.node.kind == Kind::Container && !row.node.is_directory() && !row.expanded && !self.listing_selected();
+        self.open_requested = row.node.kind == Kind::Container && !row.node.opens_manually() && !row.expanded && !self.listing_selected();
         self.preview(reader)
     }
 
@@ -257,7 +265,8 @@ impl Browser {
             Kind::Container => {
                 if self.open_requested && self.pending.is_none() {
                     self.open_requested = false;
-                    reader.request("list", &self.path())?;
+                    let operation = if matches!(row.node.classname.as_str(), "TCanvas" | "TPad") { "canvas" } else { "list" };
+                    reader.request(operation, &self.path())?;
                     self.pending = Some(Work::List { index: self.selected, open: true });
                 }
                 if self.open_requested || self.listing_selected() { View::Message("Reading ROOT data...".into()) } else { row.group_view() }
@@ -352,7 +361,7 @@ impl Browser {
     pub fn key(&mut self, key: KeyCode, page: usize, reader: &mut Reader, snapshot: impl FnOnce() -> Option<Frame>) -> io::Result<()> {
         if let Some(offset) = &mut self.file_info {
             match key {
-                KeyCode::Esc | KeyCode::Char('I') => self.file_info = None,
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('I') => self.file_info = None,
                 KeyCode::Down => *offset = offset.saturating_add(1),
                 KeyCode::Up => *offset = offset.saturating_sub(1),
                 _ => (),
@@ -376,7 +385,7 @@ impl Browser {
             }
             return Ok(());
         }
-        if self.projection_input.is_some() || self.projection.is_some() || (key == KeyCode::Char('p') && self.aspect_input.is_none()) {
+        if self.projection_input.is_some() || self.projection.is_some() || (matches!(key, KeyCode::Char('p' | 'P')) && self.aspect_input.is_none()) {
             if self.projection_key(key) { return Ok(()); }
         }
         if key == KeyCode::Char('s') && self.pending.is_none() && self.rebin_input.is_none() && self.aspect_input.is_none()
@@ -388,7 +397,10 @@ impl Browser {
         if self.plot_key(key) {
             return Ok(());
         }
-        if key == KeyCode::Char('i') && !matches!(self.view, View::Unsupported(_)) { self.show_stats = !self.show_stats; return Ok(()); }
+        if key == KeyCode::Char('i') && !matches!(self.view, View::Unsupported(_)) && self.canvas().is_none() {
+            self.show_stats = !self.show_stats;
+            return Ok(());
+        }
         if key == KeyCode::Char('I') { self.file_info = Some(0); return Ok(()); }
         if self.rows.is_empty() {
             return Ok(());
@@ -402,8 +414,8 @@ impl Browser {
             KeyCode::PageDown => self.selected = (self.selected + page).min(last),
             KeyCode::Home => self.selected = 0,
             KeyCode::End => self.selected = last,
-            KeyCode::Left | KeyCode::Backspace if self.enter_closes_group() => self.set_group_open(false, reader)?,
-            KeyCode::Left | KeyCode::Backspace => {
+            KeyCode::Left | KeyCode::Backspace | KeyCode::Esc if self.enter_closes_group() => self.set_group_open(false, reader)?,
+            KeyCode::Left | KeyCode::Backspace | KeyCode::Esc => {
                 let mut path = self.ancestors(self.selected);
                 path.pop();
                 if let Some(parent) = path.last() {
@@ -435,12 +447,13 @@ impl Browser {
             Work::List { index, .. } | Work::Save(index) | Work::Preview(index) => index,
         };
         match reply {
-            Reply::Listing { nodes, detail, .. } => {
+            Reply::Listing { nodes, detail, canvas, .. } => {
                 let depth = self.rows[index].depth + 1;
-                if self.rows[index].node.is_directory() { self.rows[index].node.object_count = Some(nodes.len()); }
+                if self.rows[index].node.opens_manually() { self.rows[index].node.object_count = Some(nodes.len()); }
                 if matches!(work, Work::List { open: true, .. }) {
                     if self.selected > index { self.selected += nodes.len(); }
                     self.rows[index].expanded = true;
+                    self.rows[index].canvas = canvas;
                     self.rows.splice(index + 1..index + 1, Self::rows_at(nodes, depth));
                 }
                 self.rows[index].detail = Some(detail);
