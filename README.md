@@ -4,15 +4,49 @@ Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane t
 
 - The browser shows `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D` as bar charts. It shows the corresponding `TH2` classes as color maps.
 - The browser shows `TGraph`, `TGraphErrors`, and `TGraphAsymmErrors` as point plots. Open a `TMultiGraph` to select one graph at a time.
+- Open a saved [`TCanvas` or `TPad`](#saved-canvases-and-pads) to select its histograms and graphs.
 - Open a `TTree`, `TNtuple`, or `TNtupleD` to select a numeric branch.
 
-See the [release history](CHANGELOG.md) for changes in each version and the [TODO list](TODO.md) for planned work.
+See the [dependencies](#dependencies) and [build instructions](#build-and-run) to get started. The [release history](CHANGELOG.md) lists changes in each version. The [TODO list](TODO.md) shows the planned work.
+
+![The detector canvas with six pads and the energy response map in the correlation pad](docs/images/detector-canvas.png)
+
+To get this view in the [sample file](examples/browser-demo.root), open `detector`, then `correlation`, and select `energy`. Press `z` for a log color scale and `i` for statistics.
+
+## Dependencies
+
+### Required
+
+| Task | Requirements |
+| --- | --- |
+| Browse files | A Linux terminal or WSL2 Ubuntu, Python 3.8 or later, `uproot>=5.2,<6`, `awkward>=2.5,<3`, and `numpy>=1.23`. |
+| Build from source | Python 3.8 or later, Rust and Cargo 1.75 or later, a C compiler, and a linker. The clone command also needs Git. |
+
+You can browse files and open saved canvases without a CERN ROOT installation. The default build command, `python3 build.py`, installs the three reader packages and two packages for PNG export. See [requirements.txt](requirements.txt).
+
+Cargo builds the local `root-axis` crate and the external crates in [Cargo.toml](Cargo.toml). These are `crossterm`, `mio`, `signal-hook`, `signal-hook-mio`, `serde`, `serde_json`, and `unicode-width`. [Cargo.lock](Cargo.lock) specifies the exact versions.
+
+### Optional features and tools
+
+| Task | Additional requirements |
+| --- | --- |
+| [Save the terminal plot as a PNG](#save-a-png) | `Pillow>=9.2`, `pyte>=0.8.2,<0.9`, and the regular and bold DejaVu Sans Mono fonts. On Ubuntu, run `sudo apt install fonts-dejavu-core`. |
+| Save a ROOT plot as a PNG | `Pillow>=9.2` and CERN ROOT with its Python bindings (PyROOT). Run `python3 build.py --with-root`. |
+| Create the sample files | The full sample needs NumPy and PyROOT. The small sample needs NumPy and uproot. Both files are in the repository. |
+| Detect terminal colors | The browser uses `tput` (Ubuntu package `ncurses-bin`) if the terminal settings do not specify the color mode. |
+| Run all [release tests](#release-tests) | Both PNG options, Python 3.9 or later, GNU Make, GNU coreutils, tmux, util-linux, and Valgrind. |
+
+Use Python 3.10 or later for a new installation with PyROOT. The available ROOT wheels depend on your Python version and platform.
 
 ## Build and run
 
 ### 1. Check the build tools
 
-Build the browser in your own account on Linux or WSL2 Ubuntu. Use a directory where you can write files. The source build needs Git, Python 3.8 or later, Rust 1.75 or later, Cargo, and a C compiler and linker. On a cluster, load the site's compiler module if needed.
+Build the browser in your own account. Use a directory where you can write files. On a cluster, load the site's compiler module if needed. On Ubuntu, you can install the build tools and `curl` for the Rust installer with this command.
+
+```sh
+sudo apt install git python3 build-essential curl
+```
 
 If you need Rust and Cargo, install the minimal Rust toolchain in your account.
 
@@ -41,7 +75,8 @@ The sample file contains synthetic detector data. The first plot shows a graph w
 | `spectra` | Select one of the five 1D histogram classes. Press `r` to group bins. |
 | `maps` | Select one of the five 2D histogram classes. Press `z` to change the color scale. |
 | `trees` | Open `Events` to compare scalar and array branches. Open `Timing` or `Energy` to see a tuple. |
-| `unsupported` | Select a stored string, profile, or canvas to see the class name and project link. |
+| `detector` | Open the saved canvas. Select a pad to see its contents. Try `calibration` for asymmetric errors or `comparison` for two graphs and a legend. |
+| `unsupported` | Select a stored string or profile to see the class name and project link. |
 
 You can also open `examples/axis-demo.root` to inspect the original energy histogram, response map, and event tree.
 
@@ -63,13 +98,13 @@ root-browser "/path/to/data.root"
 
 ### Build options and Python environment
 
-If the build stopped with an `ensurepip` error, keep the partial `.venv` and run the updated `python3 build.py` again. You can do this without `sudo`, `python3-venv`, or `python3-pip`.
+If a previous build stopped with an `ensurepip` error, keep the partial `.venv` and run `python3 build.py` again. You can do this without `sudo`.
 
-The script reuses a working project environment. To create one, it uses Python's `venv` and `ensurepip`, or an installed `virtualenv`. If these tools are missing, it downloads a fixed version of PyPA's standalone `virtualenv` and checks its SHA-256 digest before use. For a first build on a host with restricted network access, provide one of the local environment tools and access to the required Python packages and Cargo crates.
+The script reuses a working project environment. To create one, it uses Python's `venv` and `ensurepip`, or an installed `virtualenv`. If these tools are missing, it downloads a fixed version of PyPA's standalone `virtualenv` and checks its SHA-256 digest before use. The Ubuntu packages `python3-venv` and `python3-pip` are optional. For a first build on a host with restricted network access, provide one of the local environment tools and access to the required Python packages and Cargo crates.
 
-The default build installs the packages in `requirements.txt` and builds the release executable. It supports browsing and terminal PNG export. To also export ROOT canvases, run `python3 build.py --with-root` from the project directory. This command uses PyROOT if the project environment can import it. Otherwise, it installs CERN's `ROOT` wheel. The default build keeps an existing PyROOT installation. The older `--without-root` flag selects the default build. [CERN ROOT installation options](https://root.cern/getroot/)
+The default build installs the packages in `requirements.txt` and builds the release executable. It supports browsing and terminal PNG export. To use ROOT to draw the selected plot for PNG export, run `python3 build.py --with-root` from the project directory. This command uses PyROOT if the project environment can import it. Otherwise, it installs CERN's `ROOT` wheel. The default build keeps an existing PyROOT installation. The older `--without-root` flag selects the default build. [CERN ROOT installation options](https://root.cern/getroot/)
 
-On a Linux filesystem, the script uses `.venv`. If the checkout is on a Windows drive such as `/mnt/c`, the script installs the Python packages on the WSL Linux filesystem to speed up startup. Each checkout has its own environment under `~/.local/share/root-terminal-browser`, or under `$XDG_DATA_HOME/root-terminal-browser` if set. The `.root-browser-venv` link points to the environment used by the build. To update an older checkout, run the build script once.
+The script uses `.venv` by default. If `findmnt` (Ubuntu package `util-linux`) detects a Windows drive such as `/mnt/c`, the script installs the Python packages on the WSL Linux filesystem to speed up startup. Each such checkout has its own environment under `~/.local/share/root-terminal-browser`, or under `$XDG_DATA_HOME/root-terminal-browser` if set. The `.root-browser-venv` link points to the environment used by the build. To update an older checkout, run the build script once.
 
 Cargo includes the Python reader in the executable. A binary in the project's `target/` directory finds the environment through `.root-browser-venv`, even when you start it from another directory. It also supports older checkouts that use `.venv`. A standalone copy uses `python3` from your `PATH`. To select an interpreter for either case, set `ROOT_BROWSER_PYTHON` to the full path of the Python executable.
 
@@ -98,11 +133,26 @@ The default build can open both sample files. To create a new copy of the full s
 
 Use your terminal's usual font zoom shortcut. If fewer than 50 columns or 15 rows fit, scrollbars appear along the edges that need them. A block in reverse video marks your position on each track. Up and Down follow the selected row and keep your horizontal position, so you can browse successive plots. To inspect another part of the plot, hold Shift and press an arrow key, drag a scrollbar, or click its track to move one page. If both bars are visible, the mouse wheel scrolls vertically over the plot and horizontally over the bottom bar. A terminal PNG includes the full plot.
 
-The navigator opens a directory, TTree, split branch, or TMultiGraph when you select it. This includes the first row when you open a file. The selection stays on the group. Press Down to select the first child. If you close the group, it stays closed until you reopen it or select it again. You can use Left and Enter while a group loads. The browser applies your last choice when the listing arrives.
+The navigator opens a group when you select it. This includes directories, trees, split branches, canvases, pads, and multigraphs. If the first row is a group, it opens when you open the file. The selection stays on the group. Press Down to select the first child. If you close the group, it stays closed until you reopen it or select it again. You can use Left and Enter while a group loads. The browser applies your last choice when the listing arrives.
 
 The navigator uses up to two rows for the absolute file path. Press `I` to read the full path. The navigator also shows the ROOT version recorded in the header and each stored key with its cycle number, such as `energy;1`. A `+` marks a closed group. A `-` marks an open group. A `#` marks a histogram. A `*` marks a graph. A period marks a branch. A `?` marks an unsupported object type. The `>` marker and reverse video identify the selected row. Each footer shortcut shows a bold key followed by its action. A vertical bar separates shortcuts. Color terminals also show the keys in blue or cyan.
 
 If the browser cannot display an object type, the right pane shows its class and a link to the [GitHub project](https://github.com/anirvon/root_terminal_browser). You can copy the address if your terminal cannot open the link. A read error has a separate message.
+
+## Saved canvases and pads
+
+Open a `TCanvas` or `TPad` to see its objects in their saved order. A pad can contain other pads. The browser shows one plot at a time. It does not reproduce the canvas layout or draw objects on top of each other. The plot controls and both PNG outputs apply to the selected plot.
+
+In [the sample file](examples/browser-demo.root), open `detector` and select a pad.
+
+| Pad | What to try |
+| --- | --- |
+| `spectrum` | Select `energy`. Press `r` to group bins in the 1D histogram. |
+| `correlation` | Select `energy`. Press `z` to change the color scale of the 2D histogram. Select `TLine` to see the message for an unsupported object. |
+| `waveform` | Select `pulse` to see the graph without error bars. |
+| `voltage` | Select `gain` to see symmetric error bars. |
+| `calibration` | Select `response` to see asymmetric error bars. Press `i` to see the statistics. |
+| `comparison` | Open `channels` and select graph `A` or `B`. Select `legend` to see the message for an unsupported `TLegend`. |
 
 ## Graph display
 
@@ -184,11 +234,11 @@ The stripped release executable occupied 1.11 MiB on disk. In a separate install
 
 The reader sends histogram and graph metadata as JSON. Graph coordinates and error arrays follow as little-endian doubles. For 1D histograms, the bin edges, bin contents, and stored variances follow as little-endian doubles. For 2D histograms, the bin contents use this format. The terminal waits for keyboard input, a reader reply, or a signal. The viewer sets `OPENBLAS_NUM_THREADS=1` for the reader if the variable is unset. Set this variable before starting the viewer to select a different thread count.
 
-The reader keeps one container, such as the current TTree or directory, so that browsing its children reuses its metadata. It disables the uproot object and array caches and collects unused objects after each request. Returning to a plot can require another read. For a numeric branch, the reader keeps finite values for the bin count while the chunks fit in a 64 MiB budget. If they exceed the budget, it releases the chunks and reads the baskets again.
+The reader keeps one container, such as the current tree or directory, to reuse its metadata. When you open a saved canvas, the reader loads the canvas and keeps it in memory while you browse its pads. It disables the uproot object and array caches and collects unused objects after each request. Returning to a plot can require another read. For a numeric branch, the reader keeps finite values for the bin count while the chunks fit in a 64 MiB budget. If they exceed the budget, it releases the chunks and reads the baskets again.
 
 ### Repeat the measurements
 
-Run the profiler with the project Python interpreter on Linux. It starts the viewer in a pseudoterminal, sends keyboard input, and prints one JSON record for each operation. It creates the ROOT file and the PNG outputs in a temporary directory. Use `--exports` with a build that includes PyROOT.
+Run the profiler with the project Python interpreter on Linux. It reads process data from `/proc`, starts the viewer in a pseudoterminal, sends keyboard input, and prints one JSON record for each operation. It creates the ROOT file and the PNG outputs in a temporary directory. The `--exports` option needs both [PNG outputs](#save-a-png).
 
 ```sh
 "$(realpath .root-browser-venv)/bin/python" tools/profile_viewer.py --runs 5 --exports > target/profile.jsonl
@@ -196,14 +246,23 @@ Run the profiler with the project Python interpreter on Linux. It starts the vie
 
 ## Release tests
 
-Run the tests on Linux or WSL2 Ubuntu. Run `python3 build.py --with-root` first to enable both PNG export tests. Install the test tools with `sudo apt install make tmux util-linux valgrind`. Use a temporary directory on the Linux filesystem, such as `/tmp`. The file audit uses Linux file notifications. The terminal tests start private tmux sessions and use a temporary home directory.
+Run the tests on Linux or WSL2 Ubuntu. On Ubuntu, install the test tools and fonts, then build with PyROOT for the export tests.
+
+```sh
+sudo apt install make coreutils tmux util-linux valgrind fonts-dejavu-core
+python3 build.py --with-root
+```
+
+The unit and rendering tests use `timeout` from coreutils. The reader fuzz test needs Python 3.9 or later and `prlimit` from util-linux. The memory test uses Valgrind. The layout test uses `wcwidth`, which pip installs with pyte.
+
+Use a temporary directory on the Linux filesystem, such as `/tmp`. The file audit uses Linux file notifications. The terminal tests start private tmux sessions and use a temporary home directory.
 
 To run all checks before a release, use `make release-tests`. To see the available command without running tests, use `make help`. The terminal targets build the release executable from the current source. The test tools use the Python environment from `build.py`.
 
 | Command | What the test checks |
 | --- | --- |
 | `make unit` | Rust and Python tests for ROOT keys, bins, graph points, errors, statistics, and tree branches. The reader also checks each object in the full sample file. |
-| `make terminal` | Keyboard controls, color modes, branch selection, asymmetric error bars, the link for unsupported objects, terminal restoration, and both PNG outputs. |
+| `make terminal` | Keyboard controls, color modes, branch selection, saved canvas navigation, asymmetric error bars, the link for unsupported objects, terminal restoration, and both PNG outputs. |
 | `make layout` | Cell positions of axes, tick labels, the palette, statistics boxes, and controls. The matrix covers TH1D and TH2D, all log-axis combinations, three aspect settings, four color modes, and six terminal sizes. Additional cases check long labels, wide characters, prompts during resize, and scrolling at 24×8 and 12×4. |
 | `make integrity` | Input file integrity during navigation, rebinning, changes to the view, export, an export error, normal exit, Ctrl+C, and a failed open. The test uses writable and read-only files and opens them through a symbolic link. |
 | `make fuzz` | Random bin contents, edges, rebin factors, axis settings, and plot dimensions in Rust. The Python reader receives random bytes, truncated and mutated ROOT files, and valid and invalid object paths. Each reader process has limits on time, memory, and output size. |

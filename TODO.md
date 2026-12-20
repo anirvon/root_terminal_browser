@@ -1,9 +1,9 @@
 # ROOT browser priorities
 
-## Next priority
+## Saved canvases
 
-- [ ] Open a saved `TCanvas` as a group. Let the user open each `TPad` and select its histograms and graphs.
-- [ ] Keep the order of objects in each pad. Show the class and the project link for each unsupported object.
+- [x] Open a saved `TCanvas` as a group. Let the user open each `TPad` and select its histograms and graphs.
+- [x] Keep the order of objects in each pad. Show the class and the project link for each unsupported object.
 
 ## Other 1D and 2D objects
 

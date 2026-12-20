@@ -15,8 +15,9 @@ class DemoTest(unittest.TestCase):
         project = Path(__file__).resolve().parents[1]
         sample = project / "examples/browser-demo.root"
         reader = load_reader()
-        supported = reader.HISTOGRAM_CLASSES | reader.GRAPH_CLASSES | {"TTree", "TNtuple", "TNtupleD", "TMultiGraph"}
+        supported = reader.HISTOGRAM_CLASSES | reader.GRAPH_CLASSES | {"TTree", "TNtuple", "TNtupleD", "TMultiGraph", "TCanvas", "TPad"}
         seen, unsupported = set(), set()
+        plots = {}
         with unchanged_input(sample), subprocess.Popen([sys.executable, project / "src/root_reader.py", sample],
                                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
@@ -43,6 +44,9 @@ class DemoTest(unittest.TestCase):
                         seen.add(classname)
                         if kind == "container":
                             pending.append((path, reply["nodes"]))
+                            if classname == "TCanvas":
+                                pads = ["spectrum", "correlation", "waveform", "voltage", "calibration", "comparison"]
+                                self.assertEqual([child["name"] for child in reply["nodes"]], pads)
                         elif kind == "graph":
                             graph = reply["graph"]
                             self.assertGreater(len(graph["x"]), 1)
@@ -53,8 +57,16 @@ class DemoTest(unittest.TestCase):
                         else:
                             key = "heatmap" if classname in reader.HISTOGRAM_2D else "histogram"
                             self.assertTrue(any(reply[key]["values"]), path)
+                        if kind in ("histogram", "graph"):
+                            plots[tuple(path)] = reply
             finally:
                 proc.stdin.close()
         self.assertEqual(proc.returncode, 0)
         self.assertFalse(supported - seen, supported - seen)
-        self.assertTrue({"TCanvas", "TProfile", "TObjString"} <= unsupported, unsupported)
+        self.assertEqual(unsupported, {"TLine", "TLegend", "TProfile", "TObjString"})
+        # Compare the complete plots, including their titles, statistics and error arrays.
+        originals = [("spectra;1", "energy;1"), ("maps;1", "energy;1"), ("graphs;1", "pulse;1"), ("graphs;1", "gain;1"), ("response;1",)]
+        for index, path in enumerate(originals):
+            self.assertEqual(plots["detector;1", index, 0], plots[path], path)
+        for index in range(2):
+            self.assertEqual(plots["detector;1", 5, 0, index], plots["graphs;1", "channels;1", index])

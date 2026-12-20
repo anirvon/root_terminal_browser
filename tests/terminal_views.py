@@ -547,6 +547,43 @@ def check_unsupported(folder):
             terminal.wait_for("Display is not currently", "supported for this object.", "https://github.com/anirvon/", "root_terminal_browser")
 
 
+def check_canvas(folder):
+    from PIL import Image
+
+    sample = folder / "browser-demo.root"
+    shutil.copyfile(PROJECT / "examples/browser-demo.root", sample)
+    with viewer_session(folder, sample) as terminal:
+        keys, wait_for = terminal.keys, terminal.wait_for
+        wait_for("+ detector;1 [TCanvas]", "11 points")
+        keys("End", "Up")
+        wait_for("> - detector;1", "+ spectrum [TPad]", "+ comparison [TPad]")
+        keys("Right")
+        wait_for("detector;1/spectrum", "# energy [TH1D]")
+        keys("Right")
+        spectrum = wait_for("detector;1/spectrum/energy", "Energy spectrum", "40 bins   Entries 2048")
+        # The two pads contain different histograms with the same name.
+        keys("Down")
+        wait_for("detector;1/correlation", "# energy [TH2D]", "? TLine")
+        keys("Right")
+        linear = wait_for("detector;1/correlation/energy", "COLZ  Energy response", "40x32 bins")
+        assert plot_pane(terminal.set_scales("z"), 104) != plot_pane(linear, 104)
+        keys("Down")
+        notice = wait_for("Display is not currently supported", "Request support on GitHub", absent=("s PNG",))
+        assert "TLine" in plot_pane(notice, 104)
+        keys("Left", "Left", "Up")
+        restored = wait_for("detector;1/spectrum/energy", "40 bins", absent=("Display is not currently supported",))
+        assert plot_pane(restored, 104) == plot_pane(spectrum, 104)
+        keys("s", "Enter")
+        wait_for("Saved ", "energy-terminal.png")
+        with Image.open(folder / "energy-terminal.png") as image:
+            assert image.info["Title"] == "detector;1/spectrum/energy"
+            assert image.info["Description"].rstrip() == plot_pane(spectrum, 104)
+        keys("s", "Tab", "Enter")
+        wait_for("Saved ", "energy.png", timeout=90)
+        with Image.open(folder / "energy.png") as image:
+            assert image.info["Title"] == "Energy spectrum"
+
+
 def check_startup_directory(folder):
     sample = folder / "axis-demo.root"
     shutil.copyfile(PROJECT / "examples/axis-demo.root", sample)
@@ -601,4 +638,5 @@ if __name__ == "__main__":
             check_contour_boundaries(folder)
             check_graphs(folder)
             check_unsupported(folder)
+            check_canvas(folder)
             check_startup_directory(folder)

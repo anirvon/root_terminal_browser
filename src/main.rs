@@ -30,7 +30,8 @@ use std::sync::{mpsc::{self, TryRecvError}, Arc};
 use std::time::{Duration, Instant};
 
 const BANNER: &str = concat!("ROOT browser v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "Usage: root-browser FILE.root\n       root-browser --version\n\nBrowse ROOT directories, TTrees, graphs, and 1D and 2D histograms.\n\
+const USAGE: &str = "Usage: root-browser FILE.root\n       root-browser --version\n\n\
+    Browse ROOT directories, canvases, TTrees, graphs, and 1D and 2D histograms.\n\
     Use arrows to browse. Groups open on selection. Press Enter to close or reopen a group, s to save a plot, or q to quit.\n\
     In a small window, use Shift+arrows or drag the scrollbars to see the rest of the view.";
 

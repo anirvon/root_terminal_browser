@@ -1,5 +1,12 @@
 # Release history
 
+## 0.3.0
+
+- Open saved `TCanvas` objects and nested `TPad` objects without PyROOT. Select a histogram or graph to view it or save it as a PNG.
+- Browse objects in their saved order. Select an unsupported object to see its class and a link to the GitHub project.
+- Try the six pads in the `detector` canvas in [the sample file](examples/browser-demo.root). The sample includes a line and a legend that the browser cannot display.
+- See the required and optional dependencies for each task in the [README](README.md#dependencies).
+
 ## 0.2.0
 
 - View `TGraph`, `TGraphErrors`, and `TGraphAsymmErrors` in the terminal. The browser keeps the lower and upper errors on each axis.

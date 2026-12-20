@@ -14,48 +14,74 @@ HISTOGRAM_2D = {f"TH2{suffix}" for suffix in "CDFIS"}
 HISTOGRAM_CLASSES = HISTOGRAM_1D | HISTOGRAM_2D
 GRAPH_CLASSES = {"TGraph", "TGraphErrors", "TGraphAsymmErrors"}
 GRAPH_ARRAYS = ("x", "y", "ex_low", "ex_high", "ey_low", "ey_high")
+DRAWING_GROUPS = {"TCanvas", "TPad", "TMultiGraph"}
+FILE_GROUPS = {"TDirectory", "TDirectoryFile", "TTree", "TNtuple", "TNtupleD"}
 
 
-class UnsupportedBranch(ValueError):
-    """The branch cannot supply numeric values for a histogram."""
+class UnsupportedObject(ValueError):
+    """The browser cannot display this object type or storage format."""
 
 
 def send(reply):
     print(json.dumps(reply, allow_nan=False, separators=(",", ":")), flush=True)
 
 
-def list_objects(obj):
+def object_kind(classname):
+    if classname in DRAWING_GROUPS:
+        return "container"
+    if classname in HISTOGRAM_CLASSES:
+        return "histogram"
+    if classname in GRAPH_CLASSES:
+        return "graph"
+    return "other"
+
+
+def drawing_members(obj):
+    field = "fGraphs" if obj.classname == "TMultiGraph" else "fPrimitives"
+    if not obj.has_member(field):
+        raise UnsupportedObject(f"Cannot read the members of this {obj.classname}.")
+    return obj.member(field) or ()
+
+
+def drawing_nodes(obj):
     nodes = []
+    for index, item in enumerate(drawing_members(obj)):
+        if item is None:
+            continue
+        classname = item.classname
+        name = item.member("fName", none_if_missing=True)
+        # ROOT stores its display palette in the canvas list. Keep the original indices for object lookup.
+        if classname == "TObjArray" and name in ("ListOfColors", "CurrentColorPalette"):
+            continue
+        if not name or (classname == "TLegend" and name == "TPave"):
+            name = "Graph" if obj.classname == "TMultiGraph" else classname
+        nodes.append(dict(key=index, name=str(name), kind=object_kind(classname), classname=classname))
+    counts = Counter(node["name"] for node in nodes)
+    for node in nodes:
+        if counts[node["name"]] > 1:
+            node["name"] += f" {node['key'] + 1}"
+    return nodes
+
+
+def list_objects(obj):
     if isinstance(obj, uproot.ReadOnlyDirectory):
+        nodes = []
         for key, classname in obj.classnames(recursive=False, cycle=True).items():
-            if classname in ("TDirectory", "TDirectoryFile", "TTree", "TNtuple", "TNtupleD", "TMultiGraph"):
-                kind = "container"
-            elif classname in HISTOGRAM_CLASSES:
-                kind = "histogram"
-            elif classname in GRAPH_CLASSES:
-                kind = "graph"
-            else:
-                kind = "other"
+            kind = "container" if classname in FILE_GROUPS else object_kind(classname)
             nodes.append(dict(key=key, name=key, kind=kind, classname=classname))
-        detail = f"{len(nodes)} object" if len(nodes) == 1 else f"{len(nodes)} objects"
-    elif obj.classname == "TMultiGraph":
-        graphs = obj.member("fGraphs") or ()
-        names = [graph.member("fName", none_if_missing=True) or "Graph" for graph in graphs]
-        counts = Counter(names)
-        for index, (graph, name) in enumerate(zip(graphs, names)):
-            kind = "graph" if graph.classname in GRAPH_CLASSES else "other"
-            if counts[name] > 1:
-                name = f"{name} {index + 1}"
-            nodes.append(dict(key=index, name=name, kind=kind, classname=graph.classname))
-        detail = "1 graph" if len(nodes) == 1 else f"{len(nodes)} graphs"
+        noun = "object"
+    elif obj.classname in DRAWING_GROUPS:
+        nodes = drawing_nodes(obj)
+        noun = "graph" if obj.classname == "TMultiGraph" else "object"
     else:
+        nodes = []
         for index, branch in enumerate(obj.branches):
             kind = "container" if len(branch.branches) else "branch"
             nodes.append(dict(key=index, name=branch.name, kind=kind, classname=branch.typename))
         entries = "entry" if obj.num_entries == 1 else "entries"
         branches = "branch" if len(nodes) == 1 else "branches"
-        detail = f"{obj.num_entries} {entries}, {len(nodes)} {branches}"
-    return dict(nodes=nodes, detail=detail)
+        return dict(nodes=nodes, detail=f"{obj.num_entries} {entries}, {len(nodes)} {branches}")
+    return dict(nodes=nodes, detail=f"1 {noun}" if len(nodes) == 1 else f"{len(nodes)} {noun}s")
 
 
 def axis_edges(axis):
@@ -183,10 +209,10 @@ def numeric_chunks(branch, canceled):
             raise InterruptedError("Selection changed.")
         data = branch.array(entry_start=start, entry_stop=stop, library="ak", array_cache=None)
         if ak.fields(data):
-            raise UnsupportedBranch(f"This branch contains records ({branch.typename}). Select a numeric branch.")
+            raise UnsupportedObject(f"This branch contains records ({branch.typename}). Select a numeric branch.")
         values = ak.to_numpy(ak.flatten(data, axis=None))
         if values.dtype.kind not in "biuf":
-            raise UnsupportedBranch(f"This branch contains {branch.typename}. Select a numeric branch.")
+            raise UnsupportedObject(f"This branch contains {branch.typename}. Select a numeric branch.")
         finite = np.isfinite(values)
         yield values[finite], len(values) - np.count_nonzero(finite)
 
@@ -264,16 +290,29 @@ def send_arrays(header, arrays):
         raise SystemExit(1) from error
 
 
-def read_multigraph(directory, key):
-    # Uproot cannot read some display data in these classes. Skip only these members of the group
-    # so that a mixed TMultiGraph still gives access to the supported graphs.
+def read_drawing(directory, key):
+    # TCanvas::Streamer writes the TPad base first, then window settings. Only the pad holds plotted objects.
+    class Model_TCanvas(uproot.model.Model):
+        def read_members(self, chunk, cursor, context, file):
+            if self.num_bytes is None or self.is_memberwise:
+                raise UnsupportedObject("This canvas has an unsupported storage format.")
+            end = self.cursor.index + self.num_bytes
+            pad = file.class_named("TPad").read(chunk, cursor, context, file, self.file, self.parent, concrete=self.concrete)
+            if not cursor.index <= end <= chunk.stop:
+                raise ValueError("This canvas has an invalid byte count.")
+            self._bases.append(pad)
+            cursor.move_to(end)
+
+    # The TVirtualPad base contains display attributes and a TQObject with no data on disk.
+    # Skip it and unsupported graph payloads by byte count, only while reading this drawing.
     classes = directory.file.custom_classes
     if classes is None:
         return directory[key]
-    saved = {name: classes.get(name) for name in ("TGraphPolar", "TGraphMultiErrors")}
+    overrides = {name: uproot.model.unknown_class(name) for name in ("TVirtualPad", "TGraphPolar", "TGraphMultiErrors")}
+    overrides["TCanvas"] = Model_TCanvas
+    saved = {name: classes.get(name) for name in overrides}
     try:
-        for name in saved:
-            classes[name] = uproot.model.unknown_class(name)
+        classes.update(overrides)
         return directory[key]
     finally:
         for name, model in saved.items():
@@ -284,7 +323,7 @@ def read_multigraph(directory, key):
 
 
 class ContainerCache:
-    """Keep the last listed container or the parent of the last plot."""
+    """Keep one directory, tree, branch or drawing while the user browses its contents."""
 
     def __init__(self, root):
         self.root = root
@@ -298,17 +337,21 @@ class ContainerCache:
             obj, start = self.container, len(self.path)
         else:
             obj, start = self.root, 0
-        for key in parent[start:]:
-            if isinstance(obj, type(self.root)) and obj.key(key).classname() == "TMultiGraph":
-                obj = read_multigraph(obj, key)
+        # A canvas already contains all its pads. Cache it while the user moves between its children.
+        while start < len(parent) and getattr(obj, "classname", None) not in DRAWING_GROUPS:
+            key = parent[start]
+            if isinstance(obj, type(self.root)) and obj.key(key).classname() in DRAWING_GROUPS:
+                obj = read_drawing(obj, key)
             else:
                 obj = obj[key]
-        self.path, self.container = parent, obj
-        if listing or not path:
-            return obj
-        if getattr(obj, "classname", None) == "TMultiGraph":
-            return obj.member("fGraphs")[path[-1]]
-        return obj[path[-1]]
+            start += 1
+        self.path, self.container = parent[:start], obj
+        for key in path[start:]:
+            if getattr(obj, "classname", None) in DRAWING_GROUPS:
+                obj = drawing_members(obj)[key]
+            else:
+                obj = obj[key]
+        return obj
 
 
 def handle_request(containers, request, canceled, canvas_script):
@@ -379,7 +422,7 @@ def serve(filename, canvas_script):
         while (item := requests.get()) is not None:
             try:
                 handle_request(containers, *item, canvas_script)
-            except UnsupportedBranch as error:
+            except UnsupportedObject as error:
                 send(dict(error=str(error), unsupported=True))
             except Exception as error:
                 send(dict(error=str(error) or type(error).__name__))

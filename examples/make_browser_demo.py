@@ -43,6 +43,52 @@ def fill(hist, *columns):
     hist.Write()
 
 
+def write_canvas(root):
+    root.cd()
+    canvas = ROOT.TCanvas("detector", "Detector overview", 2025, 825)
+    canvas.Divide(3, 2)
+    # Keep each object alive until ROOT writes the canvas.
+    plots = [
+        ("spectrum", root.Get("spectra/energy"), "HIST"),
+        ("correlation", root.Get("maps/energy"), "COLZ"),
+        ("waveform", root.Get("graphs/pulse"), "AP"),
+        ("voltage", root.Get("graphs/gain"), "AP"),
+        ("calibration", root.Get("response"), "AP"),
+        ("comparison", root.Get("graphs/channels"), "AP"),
+    ]
+    for index, (name, plot, option) in enumerate(plots, 1):
+        pad = canvas.cd(index)
+        pad.SetName(name)
+        if plot.InheritsFrom("TH1"):
+            plot.SetStats(False)
+        elif plot.InheritsFrom("TGraph"):
+            plot.SetMarkerStyle(20)
+        if name == "correlation":
+            pad.SetRightMargin(0.16)
+            plot.SetContour(8)
+        elif name == "waveform":
+            plot.GetXaxis().SetLimits(-2., 42.)
+            plot.SetMinimum(-3.)
+        # Requesting the multigraph axis paints the canvas and adds extra frames and titles to the saved pads.
+        if name != "comparison":
+            plot.GetXaxis().CenterTitle()
+            plot.GetXaxis().SetTitleOffset(1.3 * plot.GetXaxis().GetTitleOffset())
+        plot.Draw(option)
+        if name == "comparison":
+            legend = ROOT.TLegend(0.14, 0.70, 0.42, 0.86)
+            legend.SetName("legend")
+            for graph, style in zip(plot.GetListOfGraphs(), (20, 24)):
+                graph.SetMarkerStyle(style)
+                legend.AddEntry(graph, f"Channel {graph.GetName()}", "p")
+            legend.Draw()
+        elif name == "correlation":
+            diagonal = ROOT.TLine(1., 1., 9., 9.)
+            diagonal.SetLineStyle(2)
+            diagonal.Draw()
+    canvas.Write()
+    canvas.Close()
+
+
 def write_trees(root, rng, energy, measured, time, signal, x, y):
     root.mkdir("trees").cd()
     events = ROOT.TTree("Events", "Detector events")
@@ -91,8 +137,7 @@ def write_demo(root):
     signal = 12 * measured * np.exp(-0.01 * x**2)
 
     root.mkdir("spectra").cd()
-    spectrum = ROOT.TH1D("energy", "Energy spectrum;Measured energy [GeV];Events per bin", 40, 1, 9)
-    fill(spectrum, measured)
+    fill(ROOT.TH1D("energy", "Energy spectrum;Measured energy [GeV];Events per bin", 40, 1, 9), measured)
     fill(ROOT.TH1F("time", "Arrival time;Time [ns];Events per bin", 48, 34, 46), time)
     fill(ROOT.TH1I("channel", "Channel occupancy;Channel number;Events per channel", 12, -0.5, 11.5), channel)
     fill(ROOT.TH1S("signal", "Signal amplitude;Signal [mV];Events per bin", 40, 10, 90), signal)
@@ -106,15 +151,10 @@ def write_demo(root):
     fill(ROOT.TH2C("occupancy", "Channel occupancy;Channel number;Time [ns];Events per bin", 12, -0.5, 11.5, 30, 34, 46), channel, time)
 
     write_trees(root, rng, energy, measured, time, signal, x, y)
+    write_canvas(root)
     root.mkdir("unsupported").cd()
     ROOT.TObjString("All data in this file are synthetic.").Write("note")
     fill(ROOT.TProfile("profile", "Mean signal;Energy [GeV];Mean signal [mV]", 20, 1, 9), energy, signal)
-    canvas = ROOT.TCanvas("canvas", "Energy spectrum", 1350, 825)
-    spectrum.SetStats(False)
-    spectrum.GetXaxis().CenterTitle()
-    spectrum.Draw("HIST")
-    canvas.Write()
-    canvas.Close()
 
 
 def main():
