@@ -15,9 +15,12 @@ pub struct Frame {
     pub cell_aspect: f64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum SaveMode { Terminal, Root, Screenshot }
+
 pub struct SavePrompt {
     pub directory: String,
-    pub terminal: bool,
+    pub mode: SaveMode,
     pub frame: Frame,
 }
 
@@ -56,8 +59,15 @@ impl SavePrompt {
             projected_name = format!("{path}-{kind}{}-{}-{}", band.direction.axis(), band.first + 1, band.end(map));
             (&live.view, band.direction.projected_scales(app.scales), live.show_stats, projected_name.as_str())
         } else { (&app.view, app.scales, app.show_stats, app.heading.as_str()) };
-        if self.terminal {
-            return reader.send(&serde_json::json!({"op": "save", "directory": directory, "name": name, "frame": self.frame}));
+        if self.mode != SaveMode::Root {
+            let name = match self.mode {
+                SaveMode::Screenshot if app.file_info.is_some() => "file-info",
+                SaveMode::Screenshot if app.rows.is_empty() => "empty",
+                _ => name,
+            };
+            return reader.send(&serde_json::json!({
+                "op": "save", "directory": directory, "name": name, "frame": self.frame, "screenshot": self.mode == SaveMode::Screenshot
+            }));
         }
         let stats_box = if show_stats { view.stats_box() } else { None };
         let content = match view {

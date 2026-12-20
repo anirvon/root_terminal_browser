@@ -10,7 +10,7 @@ from terminal_views import MODES, PROJECT, make_fixture, viewer_session
 
 
 KEYS = ("Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown", "Enter", "Escape", "Tab", "BSpace",
-        "x", "y", "z", "0", "a", "i", "I", "r", "u", "U", "s", "p", "P", "F1", "F9", "Space")
+        "x", "y", "z", "0", "a", "i", "I", "r", "u", "U", "s", "S", "p", "P", "F1", "F9", "Space")
 # Exclude the quit key and path components that could leave the test directory.
 TEXT = "abcdefghijklmnoprstuvwxyz0123456789:-Δ測"
 
@@ -75,8 +75,8 @@ def main():
                 terminal.tmux("resize-window", "-x", "104", "-y", "28")
                 # A bare Esc can consume the leading escape byte of Home in the same terminal read.
                 # CSI 27 u encodes a complete Escape key even when both keys arrive together.
-                # Close a prompt or file information first, then leave the live projection.
-                terminal.tmux("send-keys", "-l", "\x1b[27u" * 2)
+                # Leave the screenshot prompt, file information, and live projection if all three are open.
+                terminal.tmux("send-keys", "-l", "\x1b[27u" * 3)
                 terminal.keys("Home")
                 terminal.wait_for("> # first;1 [TH1D]", "Underflow", timeout=90)
                 terminal.keys("I")

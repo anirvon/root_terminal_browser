@@ -1,6 +1,6 @@
 use crate::reader::{AxisStats, Graph, Heatmap, Histogram, Kind, Node, Reader, Reply};
 use crate::canvas::Canvas;
-use crate::export::{Frame, SavePrompt};
+use crate::export::{Frame, SaveMode, SavePrompt};
 use crate::heatmap::map_axes;
 use crate::live::{LiveProjection, ProjectionInput};
 use crate::plot::{one_axes, Axis};
@@ -119,7 +119,7 @@ impl View {
 pub enum Work {
     List { index: usize, open: bool },
     Preview(usize),
-    Save(usize),
+    Save { refresh: bool },
     Discard,
 }
 
@@ -230,7 +230,7 @@ impl Browser {
         // A read can finish after the user closes a parent. Never insert its children under another row.
         match &mut self.pending {
             Some(Work::List { index: i, .. }) if *i > index && *i <= index + children => self.pending = Some(Work::Discard),
-            Some(Work::List { index: i, .. } | Work::Save(i)) if *i > index => *i -= children.min(*i - index),
+            Some(Work::List { index: i, .. }) if *i > index => *i -= children,
             _ => (),
         }
         let row = &mut self.rows[index];
@@ -277,6 +277,8 @@ impl Browser {
 
     fn preview(&mut self, reader: &mut Reader) -> io::Result<()> {
         if self.rows.is_empty() { return Ok(()); }
+        // Only repeat a preview after a save if navigation requested one while the reader was busy.
+        if let Some(Work::Save { refresh }) = &mut self.pending { *refresh = true; }
         if let Some(Work::Preview(index)) = self.pending {
             if index == self.selected { return Ok(()); }
             if self.rows[index].node.kind == Kind::Branch { reader.request("cancel", &[])?; }
@@ -388,8 +390,39 @@ impl Browser {
         true
     }
 
-    pub fn key(&mut self, key: KeyCode, page: usize, reader: &mut Reader, snapshot: impl FnOnce() -> Option<Frame>) -> io::Result<()> {
+    pub fn key(&mut self, key: KeyCode, page: usize, reader: &mut Reader, snapshot: impl FnOnce(SaveMode) -> Option<Frame>) -> io::Result<()> {
+        if let Some(input) = &mut self.save_input {
+            match key {
+                KeyCode::Esc => self.save_input = None,
+                KeyCode::Tab => input.mode = match input.mode {
+                    SaveMode::Terminal => SaveMode::Root,
+                    SaveMode::Root => SaveMode::Terminal,
+                    SaveMode::Screenshot => SaveMode::Screenshot,
+                },
+                KeyCode::Backspace => { input.directory.pop(); }
+                KeyCode::Char(c) if !c.is_control() => input.directory.push(c),
+                KeyCode::Enter => {
+                    let input = self.save_input.take().unwrap();
+                    match input.save(reader, self) {
+                        Ok(()) => { self.pending = Some(Work::Save { refresh: false }); self.notice = "Saving PNG...".into(); }
+                        Err(error) => self.notice = error.to_string(),
+                    }
+                }
+                _ => (),
+            }
+            return Ok(());
+        }
+        let screenshot = key == KeyCode::Char('S');
+        let save_plot = key == KeyCode::Char('s') && self.view.is_plot() && self.file_info.is_none();
+        if (screenshot || save_plot) && self.pending.is_none() && self.rebin_input.is_none() && self.aspect_input.is_none()
+            && self.projection_input.is_none() {
+            let mode = if screenshot { SaveMode::Screenshot } else { SaveMode::Terminal };
+            self.save_input = snapshot(mode).map(|frame| SavePrompt { directory: String::new(), mode, frame });
+            self.notice.clear();
+            return Ok(());
+        }
         if let Some(offset) = &mut self.file_info {
+            self.notice.clear();
             match key {
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('I') => self.file_info = None,
                 KeyCode::Down => *offset = offset.saturating_add(1),
@@ -398,31 +431,8 @@ impl Browser {
             }
             return Ok(());
         }
-        if let Some(input) = &mut self.save_input {
-            match key {
-                KeyCode::Esc => self.save_input = None,
-                KeyCode::Tab => input.terminal = !input.terminal,
-                KeyCode::Backspace => { input.directory.pop(); }
-                KeyCode::Char(c) if !c.is_control() => input.directory.push(c),
-                KeyCode::Enter => {
-                    let input = self.save_input.take().unwrap();
-                    match input.save(reader, self) {
-                        Ok(()) => { self.pending = Some(Work::Save(self.selected)); self.notice = "Saving PNG...".into(); }
-                        Err(error) => self.notice = error.to_string(),
-                    }
-                }
-                _ => (),
-            }
-            return Ok(());
-        }
         if self.projection_input.is_some() || self.projection.is_some() || (matches!(key, KeyCode::Char('p' | 'P')) && self.aspect_input.is_none()) {
             if self.projection_key(key) { return Ok(()); }
-        }
-        if key == KeyCode::Char('s') && self.pending.is_none() && self.rebin_input.is_none() && self.aspect_input.is_none()
-            && self.view.is_plot() {
-            self.notice.clear();
-            self.save_input = snapshot().map(|frame| SavePrompt { directory: String::new(), terminal: true, frame });
-            return Ok(());
         }
         if self.plot_key(key) {
             return Ok(());
@@ -474,7 +484,8 @@ impl Browser {
         let Some(work) = self.pending.take() else { return Ok(()) };
         let index = match work {
             Work::Discard => return self.preview(reader),
-            Work::List { index, .. } | Work::Save(index) | Work::Preview(index) => index,
+            Work::List { index, .. } | Work::Preview(index) => index,
+            Work::Save { .. } => self.selected,
         };
         match reply {
             Reply::Listing { nodes, detail, canvas, .. } => {
@@ -506,11 +517,11 @@ impl Browser {
                 if let Some(dir) = std::path::Path::new(&saved).parent() { self.save_directory = dir.display().to_string(); }
                 self.notice = format!("Saved {saved}");
             }
-            Reply::Error { error, .. } if matches!(work, Work::Save(_)) => self.notice = error,
+            Reply::Error { error, .. } if matches!(work, Work::Save { .. }) => self.notice = error,
             Reply::Error { unsupported: true, .. } => self.view = View::Unsupported(self.rows[index].node.classname.clone()),
             Reply::Error { error, .. } => self.view = View::Message(error),
         }
-        if index != self.selected || self.open_requested || (matches!(work, Work::Save(_)) && !self.view.is_plot()) {
+        if index != self.selected || self.open_requested || matches!(work, Work::Save { refresh: true }) {
             self.preview(reader)?;
         }
         Ok(())

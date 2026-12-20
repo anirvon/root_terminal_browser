@@ -131,10 +131,17 @@ def check_aspect(terminal, folder):
     frame = terminal.wait_for("6x4 bins", "COLZ  response")
     width, height = check_x_title(frame, 104)
     assert width == 2 * height
-    dest = folder / "aspect"
-    terminal.keys("s")
+    # A browser screenshot keeps the entire terminal even when the plot uses a square aspect ratio.
+    dest = folder / "Screenshots"
+    terminal.keys("S")
+    terminal.wait_for("Screenshot directory:", "Enter save", "Esc cancel", absent=("Tab ROOT plot",))
     terminal.tmux("send-keys", "-l", str(dest))
     terminal.keys("Enter")
+    terminal.wait_for("Saved ", "response-browser.png")
+    with Image.open(dest / "response-browser.png") as image:
+        assert image.info["Description"] == frame.rstrip()
+        assert image.width % 104 == 0 and image.height % 28 == 0 and image.width > image.height, image.size
+    terminal.keys("s", "Enter")
     terminal.wait_for("Saved ", "response-terminal.png")
     terminal.keys("s", "Tab", "Enter")
     terminal.wait_for("Saved ", str(dest / "response.png"), timeout=90)
@@ -450,7 +457,11 @@ def check_controls(terminal, folder, path):
     tmux("resize-window", "-x", "104", "-y", "28")
     wait_for("COLZ  response", "6x4 bins", "Arrows browse")
     keys("I")
-    wait_for("Header version", "selection and export.ROOT")
+    info = wait_for("Header version", "selection and export.ROOT")
+    keys("S", "Enter")
+    wait_for("Header version", "Saved ", "file-info-browser.png")
+    with Image.open(destination / "file-info-browser.png") as image:
+        assert image.info["Description"] == info.rstrip()
     keys("Escape")
     wait_for("Arrows browse")
     keys("Home")
@@ -721,7 +732,18 @@ def check_projections(folder):
         keys("2", "5", "BSpace")
         wait_for("Projection Y", ": 2_", "Enter apply", "Esc cancel")
         keys("Escape")
-        wait_for("Projection Y", "X bins 1-3", absent=("Esc cancel",))
+        frame = wait_for("Projection Y", "X bins 1-3", "Backspace/Esc back", absent=("Esc cancel",))
+        keys("S")
+        wait_for("Screenshot directory:")
+        # A resize must keep the original frame and bring the result into view in the small window.
+        tmux("resize-window", "-x", "40", "-y", "10")
+        wait_for("Screenshot directory:", "Enter save", absent=("Projection Y",))
+        keys("Enter")
+        wait_for("Saved ")
+        tmux("resize-window", "-x", "104", "-y", "28")
+        wait_for("Saved ", "counts-projY-1-3-browser.png")
+        with Image.open(folder / "counts-projY-1-3-browser.png") as image:
+            assert image.info["Description"] == frame.rstrip()
         keys("-", "s", "Enter")
         wait_for("Saved ", "counts-projY-1-2-terminal.png")
         with Image.open(folder / "counts-projY-1-2-terminal.png") as image:
@@ -909,6 +931,16 @@ def check_canvas(folder):
         labels = ("* response", "o profile", "* Channel A", "o Channel B")
         closed = wait_for("> + detector;1 [TCanvas] (6)", "Enter open", *labels, absent=("[TPad]",))
         preview = plot_pane(closed, 150)
+        keys("S", "Tab", "draft")
+        wait_for("Screenshot directory: draft_", absent=("Tab ROOT plot", "ROOT PNG directory"))
+        keys("Escape")
+        assert wait_for("Enter open", *labels, absent=("Screenshot directory:",)) == closed
+        for name in ("detector-browser.png", "detector-browser-2.png"):
+            keys("S", "Enter")
+            wait_for("Saved ", name, "> + detector;1", *labels, absent=("[TPad]",))
+        with Image.open(folder / "detector-browser.png") as image:
+            assert image.info["Description"] == closed.rstrip()
+            assert image.width % 150 == 0 and image.height % 40 == 0, image.size
         keys("Enter")
         frame = wait_for("> - detector;1 [TCanvas] (6)", "+ spectrum [TPad]", "+ comparison [TPad]", "Enter close", *labels)
         assert plot_pane(frame, 150) == preview

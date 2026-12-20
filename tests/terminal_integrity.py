@@ -136,7 +136,8 @@ def exercise(folder, mode, quit_key):
         terminal.tmux("send-keys", "-l", str(alias))
         terminal.keys("Enter")
         terminal.wait_for("File exists")
-        for keys, output in [(("s", "Enter"), "response-terminal.png"), (("s", "Tab", "Enter"), "response.png")]:
+        for keys, output in [(("S", "Enter"), "response-browser.png"), (("s", "Enter"), "response-terminal.png"),
+                             (("s", "Tab", "Enter"), "response.png")]:
             terminal.keys(*keys)
             terminal.wait_for("Saved ", output, timeout=90)
             assert (folder / output).stat().st_size > 0

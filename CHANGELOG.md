@@ -1,5 +1,12 @@
 # Release history
 
+## 0.5.2
+
+- Press `Shift+S` to save a PNG of the full browser. Press `s` to save the plot alone.
+- Set `ROOT_BROWSER_SCREENSHOT_FG` to select the text color for screenshots.
+- See the [README](README.md) for dependencies and installation. The [user manual](docs/manual.md) gives instructions for each feature.
+- Run `make screenshots` to update the examples in both documents with the browser's screenshot command.
+
 ## 0.5.1
 
 - Select a saved `TCanvas` to see its preview and object count without expanding the navigator. Press Enter or Right to list its contents. The preview stays visible when you close the list.

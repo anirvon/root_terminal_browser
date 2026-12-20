@@ -48,7 +48,10 @@ def check_frame(frame, width, height, is_map, bins=5):
     if width < len("|".join(plot_keys)):
         plot_keys[0], plot_keys[plot_keys.index("0 linear")] = "a ratio", "0 lin"
     assert [pair.strip() for pair in lines[-2].split("|")] == plot_keys, frame
-    assert [pair.strip() for pair in lines[-1].split("|")] == ["Arrows browse", "I info", "q quit"], frame
+    footer = ["Arrows browse", "I info"]
+    if width >= 60:
+        footer.append("S screenshot")
+    assert [pair.strip() for pair in lines[-1].split("|")] == [*footer, "q quit"], frame
     if is_map:
         assert "6x4 bins" in lines[-3], frame
     else:
@@ -147,7 +150,7 @@ def check_settings(terminal, size, is_map):
 
 def check_dialogs(terminal):
     for key, title, controls in [("r", "Rebin group size", "Enter apply"), ("a", "Aspect W:H", "Enter apply"),
-                                 ("s", "Terminal PNG directory", "Tab ROOT plot")]:
+                                 ("s", "Terminal PNG directory", "Tab ROOT plot"), ("S", "Screenshot directory", "Enter save")]:
         terminal.keys(key)
         terminal.wait_for(title)
         for small in [(49, 15), (80, 14)]:

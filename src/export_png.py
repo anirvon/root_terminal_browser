@@ -23,18 +23,23 @@ def aspect_size(width, height, aspect):
     return round(width), round(height)
 
 
-def terminal_image(frame):
+def terminal_image(frame, screenshot=False):
     import pyte
     from PIL import Image, ImageDraw, ImageFont
     from pyte import graphics
 
+    foreground = "#e5e5e5"
+    if screenshot:
+        foreground = os.environ.get("ROOT_BROWSER_SCREENSHOT_FG", foreground)
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", foreground):
+            raise ValueError("Set ROOT_BROWSER_SCREENSHOT_FG to a color such as '#21FF21'.")
     screen = pyte.Screen(frame["columns"], frame["rows"])
     pyte.Stream(screen).feed(frame["ansi"])
     try:
         regular = ImageFont.truetype("DejaVuSansMono.ttf", 16)
         bold = ImageFont.truetype("DejaVuSansMono-Bold.ttf", 16)
     except OSError as error:
-        raise ValueError("Terminal PNG export needs DejaVu Sans Mono (regular and bold). See README.md to install the fonts in your account.") from error
+        raise ValueError("Terminal PNG export needs DejaVu Sans Mono (regular and bold). See docs/manual.md to install the fonts.") from error
     width = round(regular.getlength("M"))
     ascent, descent = regular.getmetrics()
     height = ascent + descent + 1
@@ -55,7 +60,7 @@ def terminal_image(frame):
             span = 2 if x + 1 < screen.columns and not row[x + 1].data else 1
             key = (cell.data, cell.fg, cell.bg, cell.bold, cell.reverse, span)
             if key not in tiles:
-                fg = "#e5e5e5" if cell.fg == "default" else colors.get(cell.fg, "#" + cell.fg)
+                fg = foreground if cell.fg == "default" else colors.get(cell.fg, "#" + cell.fg)
                 bg = "#000000" if cell.bg == "default" else colors.get(cell.bg, "#" + cell.bg)
                 if cell.reverse:
                     fg, bg = bg, fg
@@ -124,7 +129,7 @@ def save_png(request, canvas_script):
     directory = Path(request["directory"]).expanduser().resolve()
     directory.mkdir(parents=True, exist_ok=True)
     if "frame" in request:
-        image, description = terminal_image(request["frame"])
+        image, description = terminal_image(request["frame"], screenshot=request.get("screenshot", False))
         title = request["name"]
     else:
         image, description = canvas_image(request, canvas_script)
@@ -139,7 +144,7 @@ def save_png(request, canvas_script):
     name = re.sub(r";\d+$", "", name)
     stem = re.sub(r"[^\w.-]+", "_", name).strip("._")[:60] or "histogram"
     if "frame" in request:
-        stem += "-terminal"
+        stem += "-browser" if request.get("screenshot") else "-terminal"
     # Publish the finished image with one filesystem operation on Linux.
     with tempfile.NamedTemporaryFile(dir=directory, prefix=".root-browser-", suffix=".tmp") as staged:
         staged.write(output.getbuffer())

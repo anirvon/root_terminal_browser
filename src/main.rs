@@ -38,7 +38,7 @@ const USAGE: &str = "Usage: root-browser FILE.root\n       root-browser --versio
     Use arrows to browse. Press Enter to open or close a group. Left, Backspace or Esc closes it or selects its parent.\n\
     Select a TCanvas to preview its pads together. Press Enter or Right to list its contents.\n\
     Select a TProfile to see bin means and errors. On a 2D histogram, press p for a projection or P for a profile.\n\
-    Press Backspace or Esc to return to the map. Press s to save a plot or q to quit.\n\
+    Press Backspace or Esc to return to the map. Press s to save a plot, Shift+S to save a screenshot, or q to quit.\n\
     In a small window, use Shift+arrows or drag the scrollbars to see the rest of the view.";
 
 fn reader_stopped() -> io::Error {
@@ -159,7 +159,7 @@ fn browse(path: &Path) -> io::Result<()> {
                     continue;
                 }
                 if key.code == KeyCode::Char('q') && app.save_input.is_none() && app.aspect_input.is_none() && app.rebin_input.is_none() { break; }
-                app.key(key.code, app.page_rows, &mut reader, || screen.snapshot())?;
+                app.key(key.code, app.page_rows, &mut reader, |mode| screen.snapshot(mode))?;
                 redraw = true;
             }
             Event::Mouse(mouse) if screen.viewport.mouse(mouse) => screen.present()?,

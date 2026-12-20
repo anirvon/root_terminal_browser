@@ -1,4 +1,5 @@
 use crate::browser::{entry_count, Browser, Scales, StatsBox, View};
+use crate::export::{Frame, SaveMode};
 use crate::graph::graph_chart;
 use crate::heatmap::{map_axes, map_band, map_grid, palette_level, stats_corner, MapAxis, Palette};
 use crate::live::{Band, Operation};
@@ -199,10 +200,13 @@ impl Screen {
         Ok(screen)
     }
 
-    pub fn snapshot(&self) -> Option<crate::export::Frame> {
+    pub fn snapshot(&self, mode: SaveMode) -> Option<Frame> {
         let (columns, rows) = self.viewport.size();
-        Some(crate::export::Frame { columns, rows, ansi: String::from_utf8_lossy(&self.out).into_owned(), crop: self.plot_bounds?,
-                                    aspect: self.aspect, cell_aspect: self.cell_aspect })
+        // A screenshot keeps the entire cell grid. The plot aspect ratio already affected the drawing.
+        let (crop, aspect) = if mode == SaveMode::Screenshot {
+            ([0, 0, usize::from(columns), usize::from(rows)], None)
+        } else { (self.plot_bounds?, self.aspect) };
+        Some(Frame { columns, rows, ansi: String::from_utf8_lossy(&self.out).into_owned(), crop, aspect, cell_aspect: self.cell_aspect })
     }
 
     pub fn present(&self) -> io::Result<()> {
@@ -337,6 +341,13 @@ impl Screen {
         Ok(())
     }
 
+    fn footer(&mut self, width: usize, height: usize, bindings: &[(&str, &str)]) -> io::Result<()> {
+        let mut keys = bindings.to_vec();
+        if width >= 60 { keys.push(("S", "screenshot")); }
+        keys.push(("q", "quit"));
+        self.keys(height - 1, width, &keys)
+    }
+
     fn draw_titles(&mut self, titles: &PlotTitles, panel: Range<usize>, bins: Range<usize>) -> io::Result<()> {
         for (i, note) in titles.notes.iter().enumerate() { self.text(panel.start, 4 + i, panel.len(), note)?; }
         let mut row = titles.top - titles.lines[0].len();
@@ -396,8 +407,8 @@ impl Screen {
             *offset = (*offset).min(lines.len().saturating_sub(height - 4));
             self.text(1, 0, width - 2, &format!("ROOT file   |   Header version {version}"))?;
             for (i, line) in lines.iter().skip(*offset).take(height - 4).enumerate() { self.text(1, 2 + i, width - 2, line)?; }
-            self.keys(height - 1, width, &[("Up/Down", "scroll"), ("Backspace/Esc", "back"), ("q", "quit")])?;
-            self.follow(Focus::Info, 0, 0);
+            self.draw_controls(app, width, height)?;
+            if app.save_input.is_none() && app.notice.is_empty() { self.follow(Focus::Info, 0, 0); }
             return self.present();
         }
         if app.projection.is_some() {
@@ -784,12 +795,35 @@ impl Screen {
         let statistics = self.draw_view(&live.view, scales, right..width - 1, height, per_row, true, Some(&interval))?;
         if live.show_stats { self.out.extend_from_slice(&statistics); }
         if app.save_input.is_none() && app.projection_input.is_none() {
-            self.follow(Focus::Object(app.selected), 0, 2);
+            if app.notice.is_empty() { self.follow(Focus::Object(app.selected), 0, 2); }
+            else { self.follow(Focus::Notice, 0, height - 1); }
         }
         Ok(())
     }
 
     fn draw_controls(&mut self, app: &Browser, width: usize, height: usize) -> io::Result<()> {
+        if let Some(input) = &app.save_input {
+            let prefix = match input.mode {
+                SaveMode::Terminal => "Terminal PNG directory: ",
+                SaveMode::Root => "ROOT PNG directory: ",
+                SaveMode::Screenshot => "Screenshot directory: ",
+            };
+            let path = if input.directory.is_empty() { format!("[{}]", app.save_directory) } else { input.directory.clone() };
+            let prompt = format!("{prefix}{}_", fit_path(&path, width - 3 - prefix.len()));
+            self.prompt(&prompt, !input.directory.is_empty(), width, height)?;
+            self.text(0, height - 2, width, &" ".repeat(width))?;
+            let keys: &[(&str, &str)] = match input.mode {
+                SaveMode::Terminal => &[("Tab", "ROOT plot"), ("Enter", "save"), ("Esc", "cancel")],
+                SaveMode::Root => &[("Tab", "terminal view"), ("Enter", "save"), ("Esc", "cancel")],
+                SaveMode::Screenshot => &[("Enter", "save"), ("Esc", "cancel")],
+            };
+            return self.keys(height - 2, width, keys);
+        }
+        if app.file_info.is_some() {
+            if app.notice.is_empty() { return self.footer(width, height, &[("Up/Down", "scroll"), ("Backspace/Esc", "back")]); }
+            self.follow(Focus::Notice, 0, height - 1);
+            return self.text(1, height - 1, width - 2, &app.notice);
+        }
         if let Some(input) = &app.projection_input {
             let View::Map(map) = &app.view else { return Ok(()) };
             let name = input.operation.name();
@@ -819,10 +853,10 @@ impl Screen {
             } else {
                 self.keys(height - 2, width, &[(arrows, "move"), ("+/-", "width"), ("x/y", "axis"), switch, ("s", "PNG")])?;
             }
-            if app.save_input.is_none() && app.notice.is_empty() {
-                if full { return self.keys(height - 1, width, &[("Backspace/Esc", "back"), ("q", "quit")]); }
+            if app.notice.is_empty() {
+                if full { return self.footer(width, height, &[("Backspace/Esc", "back")]); }
                 let mouse = if live.follow_mouse { "pause mouse" } else { "follow mouse" };
-                return self.keys(height - 1, width, &[("Space", mouse), ("Backspace/Esc", "back"), ("q", "quit")]);
+                return self.footer(width, height, &[("Space", mouse), ("Backspace/Esc", "back")]);
             }
         } else if app.view.is_plot() {
             self.text(0, height - 2, width, &" ".repeat(width))?;
@@ -835,16 +869,7 @@ impl Screen {
             };
             self.keys(height - 2, width, bindings)?;
         }
-        if let Some(input) = &app.save_input {
-            let mode = if input.terminal { "Terminal" } else { "ROOT" };
-            let path = if input.directory.is_empty() { format!("[{}]", app.save_directory) } else { input.directory.clone() };
-            let prefix = format!("{mode} PNG directory: ");
-            let prompt = format!("{prefix}{}_", fit_path(&path, width - 3 - prefix.len()));
-            self.prompt(&prompt, !input.directory.is_empty(), width, height)?;
-            self.text(0, height - 2, width, &" ".repeat(width))?;
-            let alternate = if input.terminal { "ROOT plot" } else { "terminal view" };
-            self.keys(height - 2, width, &[("Tab", alternate), ("Enter", "save"), ("Esc", "cancel")])?;
-        } else if let Some(input) = &app.aspect_input {
+        if let Some(input) = &app.aspect_input {
             let current = app.aspect.map_or_else(|| "auto".to_owned(), |r| format!("{r:.3}"));
             self.prompt(&format!("Aspect W:H or auto [{current}]: {input}_"), !input.is_empty(), width, height)?;
             self.text(0, height - 2, width, &" ".repeat(width))?;
@@ -854,10 +879,10 @@ impl Screen {
             self.text(0, height - 2, width, &" ".repeat(width))?;
             self.keys(height - 2, width, &[("Enter", "apply"), ("Esc", "cancel")])?;
         } else if app.notice.is_empty() && (app.view.is_plot() || matches!(app.view, View::Unsupported(_))) {
-            self.keys(height - 1, width, &[("Arrows", "browse"), ("I", "info"), ("q", "quit")])?;
+            self.footer(width, height, &[("Arrows", "browse"), ("I", "info")])?;
         } else if app.notice.is_empty() {
             let action = if app.enter_closes_group() { "close" } else { "open" };
-            self.keys(height - 1, width, &[("Arrows", "browse"), ("Enter", action), ("I", "info"), ("q", "quit")])?;
+            self.footer(width, height, &[("Arrows", "browse"), ("Enter", action), ("I", "info")])?;
         } else {
             self.text(1, height - 1, width - 2, &app.notice)?;
         }

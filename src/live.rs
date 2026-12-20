@@ -114,7 +114,7 @@ impl Browser {
 
     pub fn projection_key(&mut self, key: KeyCode) -> bool {
         let View::Map(map) = &self.view else { return false };
-        if matches!(key, KeyCode::Char('s' | 'I')) && self.projection_input.is_none() { return false; }
+        if key == KeyCode::Char('I') && self.projection_input.is_none() { return false; }
         self.notice.clear();
         let direction = match key {
             KeyCode::Char('x' | 'X') => Some(Direction::X),

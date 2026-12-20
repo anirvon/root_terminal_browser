@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help release-tests unit viewer terminal layout integrity fuzz fuzz-render fuzz-reader monkey memory
+.PHONY: help release-tests unit viewer screenshots terminal layout integrity fuzz fuzz-render fuzz-reader monkey memory
 
 PYTHON ?= $(or $(realpath .root-browser-venv),.root-browser-venv)/bin/python
 SEED ?= 1729
@@ -8,7 +8,8 @@ FILES ?= 100
 STEPS ?= 1000
 
 help:
-	@echo "Use 'make release-tests' for the full suite. See README.md for individual targets."
+	@echo "Use 'make release-tests' for the full suite. See docs/manual.md for individual targets."
+	@echo "Use 'make screenshots' to update the README images from the sample file."
 
 release-tests: unit terminal layout integrity fuzz monkey memory
 
@@ -18,6 +19,9 @@ unit:
 
 viewer:
 	cargo build --release --locked
+
+screenshots: viewer
+	PYTHONPATH=tests "$(PYTHON)" tools/readme_screenshots.py
 
 terminal: viewer
 	"$(PYTHON)" tests/terminal_views.py
