@@ -98,7 +98,7 @@ def plot_pane(frame, columns):
     return "\n".join(line[left:].rstrip() for line in frame.splitlines()[2:-2]).rstrip()
 
 
-def check_x_title(frame, columns):
+def chart_bounds(frame, columns):
     lines = plot_pane(frame, columns).splitlines()
     row = next(i for i, line in enumerate(lines) if line.lstrip().startswith("x "))
     ticks = re.search(r" (\+[+:.-]+)$", lines[row - 2])
@@ -109,7 +109,12 @@ def check_x_title(frame, columns):
     spine = ticks.start(1)
     while top > 0 and lines[top - 1][spine:spine + 1] in {"|", "+", ":", "."}:
         top -= 1
-    return ticks.end(1) - spine - 1, row - 2 - top
+    return spine + 1, ticks.end(1), top, row - 2
+
+
+def check_x_title(frame, columns):
+    left, right, top, bottom = chart_bounds(frame, columns)
+    return right - left, bottom - top
 
 
 def check_aspect(terminal, folder):
@@ -444,6 +449,104 @@ def check_controls(terminal, folder, path):
     wait_for("5 bins", "Overflow 0")
 
 
+def make_graph_fixture(path):
+    from array import array
+    import ROOT
+
+    x = array("d", [-1, 1, 30, 100])
+    y = array("d", [1, 10, 40, -1])
+    points = ROOT.TGraphAsymmErrors(4, x, y)
+    points.SetPointError(2, 10, 40, 28, 10)
+    points.SetNameTitle("scan", "Detector scan;Time [ns];Signal [mV]")
+    member = ROOT.TGraph(4, x, y)
+    member.SetNameTitle("sample", "Group member;Time [ns];Signal [mV]")
+    group = ROOT.TMultiGraph("group", "")
+    group.Add(member)
+    ROOT.SetOwnership(member, False)
+    with ROOT.TFile(str(path), "RECREATE"):
+        points.Write()
+        group.Write()
+        ROOT.TH1D("counts", "Counts", 5, 0, 5).Write()
+        ROOT.TGraph2D().Write("surface")
+        ROOT.TGraphBentErrors().Write("bent")
+
+
+def graph_cells(frame):
+    left, right, top, bottom = chart_bounds(frame, 104)
+    return "\n".join(line[left:right] for line in plot_pane(frame, 104).splitlines()[top:bottom])
+
+
+def check_graphs(folder):
+    from PIL import Image
+
+    path = folder / "graphs.root"
+    make_graph_fixture(path)
+    with viewer_session(folder, path) as terminal:
+        keys, wait_for = terminal.keys, terminal.wait_for
+        original = wait_for("> * scan;1", "Detector scan", "x  Time [ns]", "y  Signal [mV]", "4 points", "x/y log", absent=("rebin",))
+        cells = graph_cells(original)
+        # Only the third point has errors. Its longer bars extend to the right and down.
+        bars = re.search(r"(-+)\*(-+)", cells)
+        assert cells.count("*") == 4 and bars and len(bars[2]) > len(bars[1]), original
+        assert cells[bars.end():].count("|") > cells[:bars.start()].count("|") > 0, original
+        assert terminal.set_scales("r", "u") == original
+        # Two points have a nonpositive coordinate. Only the other two can appear on log axes.
+        assert graph_cells(terminal.set_scales("x")).count("*") == 3
+        logged = terminal.set_scales("y")
+        assert graph_cells(logged).count("*") == 2, logged
+        assert terminal.set_scales("0") == original
+        keys("i")
+        shown = wait_for("Points", "Std Dev x", "Std Dev y")
+        assert re.search(r"Points\s+4\b", shown) and re.search(r"Mean x\s+32\.5\b", shown), shown
+        keys("s", "Enter")
+        wait_for("Saved ", "scan-terminal.png")
+        with Image.open(folder / "scan-terminal.png") as image:
+            assert image.info["Description"].rstrip() == plot_pane(shown, 104)
+        keys("s", "Tab", "Enter")
+        wait_for("Saved ", "scan.png", timeout=90)
+        with Image.open(folder / "scan.png") as image:
+            assert image.info["Title"] == "Detector scan" and "4 points" in image.info["Description"]
+            # The horizontal error bar crosses the middle of the frame, away from the axes and statistics box.
+            middle = image.crop((image.width * 2 // 5, image.height // 5, image.width * 3 // 5, image.height // 2))
+            assert middle.convert("L").getextrema()[0] < 150
+        keys("i", "Down")
+        wait_for("> - group;1", "* sample")
+        keys("Right")
+        nested = wait_for("group;1/sample", "Group member", "4 points")
+        plain = graph_cells(nested)
+        assert plain.count("*") == 4 and "-" not in plain and "|" not in plain, nested
+        keys("Down")
+        wait_for("> # counts;1", "5 bins", "r rebin", "Underflow")
+        for name, kind in (("surface", "TGraph2D"), ("bent", "TGraphBentErrors")):
+            keys("Down")
+            view = wait_for(f"> ? {name};1", "Display is not currently supported", "https://github.com/anirvon/root_terminal_browser")
+            assert kind in plot_pane(view, 104)
+        keys("Home")
+        restored = wait_for("Detector scan", "4 points")
+        assert plot_pane(restored, 104) == plot_pane(original, 104)
+
+
+def check_unsupported(folder):
+    import uproot
+
+    path = folder / "unsupported.root"
+    with uproot.recreate(path) as root:
+        root["note"] = "Run data"
+        tree = root.mktree("events", {"name": "string"})
+        tree.extend({"name": ["example"]})
+    repo = "https://github.com/anirvon/root_terminal_browser"
+    for mode in ("truecolor", "monochrome"):
+        with viewer_session(folder, path, mode) as terminal:
+            screen = terminal.wait_for("> ? note;1", "Display is not currently supported", "Request support on GitHub", repo, absent=("s PNG",))
+            assert "TObjString" in plot_pane(screen, 104)
+            terminal.keys("s", "Down")
+            terminal.wait_for("events;1", "1 branch", absent=(repo, "PNG directory"))
+            terminal.keys("Down")
+            terminal.wait_for("events;1/name", "Display is not currently supported", repo)
+            terminal.tmux("resize-window", "-x", "50", "-y", "15")
+            terminal.wait_for("Display is not currently", "supported for this object.", "https://github.com/anirvon/", "root_terminal_browser")
+
+
 def check_startup_directory(folder):
     sample = folder / "axis-demo.root"
     shutil.copyfile(PROJECT / "examples/axis-demo.root", sample)
@@ -496,4 +599,6 @@ if __name__ == "__main__":
                 check(folder, path, mode)
                 print(f"{mode} passed")
             check_contour_boundaries(folder)
+            check_graphs(folder)
+            check_unsupported(folder)
             check_startup_directory(folder)

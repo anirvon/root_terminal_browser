@@ -15,6 +15,7 @@ use std::thread;
 pub enum Kind {
     Container,
     Histogram,
+    Graph,
     Branch,
     Other,
 }
@@ -55,6 +56,24 @@ pub struct AxisStats {
     pub std_dev: f64,
 }
 
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Graph {
+    pub classname: String,
+    pub title: String,
+    pub x_label: String,
+    pub y_label: String,
+    pub styles: [AxisStyle; 2],
+    pub stats: [Option<AxisStats>; 2],
+    pub skipped: u64,
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub ex_low: Vec<f64>,
+    pub ex_high: Vec<f64>,
+    pub ey_low: Vec<f64>,
+    pub ey_high: Vec<f64>,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Heatmap {
     pub title: String,
@@ -80,8 +99,9 @@ pub enum Reply {
     Listing { nodes: Vec<Node>, detail: String, root_version: Option<String> },
     Plot { histogram: Histogram, binary_lengths: Option<[usize; 3]> },
     Map { heatmap: Heatmap, binary_values: Option<usize> },
+    Graph { graph: Box<Graph>, binary_lengths: Option<[usize; 6]> },
     Saved { saved: String },
-    Error { error: String },
+    Error { error: String, #[serde(default)] unsupported: bool },
 }
 
 pub struct Reader {
@@ -125,6 +145,18 @@ fn read_reply(input: &mut impl BufRead) -> io::Result<Reply> {
         }
         if binary_values.is_some() {
             read_values(input, &mut heatmap.values, count)?;
+        }
+    } else if let Reply::Graph { graph, binary_lengths } = &mut reply {
+        let g = graph.as_mut();
+        let columns = [&mut g.x, &mut g.y, &mut g.ex_low, &mut g.ex_high, &mut g.ey_low, &mut g.ey_high];
+        let sizes = binary_lengths.unwrap_or_else(|| std::array::from_fn(|i| columns[i].len()));
+        let n = sizes[0];
+        let errors = if g.classname == "TGraph" { 0 } else { n };
+        if n == 0 || sizes != [n, n, errors, errors, errors, errors] || (binary_lengths.is_some() && columns.iter().any(|v| !v.is_empty())) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Graph arrays do not match the point count."));
+        }
+        if binary_lengths.is_some() {
+            for (values, size) in columns.into_iter().zip(sizes) { read_values(input, values, size)?; }
         }
     }
     Ok(reply)
@@ -216,6 +248,20 @@ impl Drop for Reader {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn reads_graph_arrays_in_order_and_rejects_missing_errors() {
+        let mut header = json!({"graph": {"classname": "TGraphAsymmErrors"}, "binary_lengths": [1, 1, 1, 1, 1, 1]});
+        let mut bytes = format!("{header}\n").into_bytes();
+        bytes.extend([1., 2., 3., 4., 5., 6.].into_iter().flat_map(f64::to_le_bytes));
+        bytes.extend_from_slice(b"{\"saved\":\"graph.png\"}\n");
+        let mut input = Cursor::new(bytes);
+        let Reply::Graph { graph: g, .. } = read_reply(&mut input).unwrap() else { panic!("Expected graph"); };
+        assert_eq!([g.x[0], g.y[0], g.ex_low[0], g.ex_high[0], g.ey_low[0], g.ey_high[0]], [1., 2., 3., 4., 5., 6.]);
+        assert!(matches!(read_reply(&mut input), Ok(Reply::Saved { .. })));
+        header["binary_lengths"][4] = 0.into();
+        assert_eq!(read_reply(&mut Cursor::new(header.to_string())).err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn reads_binary_heatmap_and_next_reply() {

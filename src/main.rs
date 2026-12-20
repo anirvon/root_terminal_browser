@@ -1,4 +1,5 @@
 mod browser;
+mod graph;
 mod plot;
 mod reader;
 mod rebin;
@@ -29,7 +30,7 @@ use std::sync::{mpsc::{self, TryRecvError}, Arc};
 use std::time::{Duration, Instant};
 
 const BANNER: &str = concat!("ROOT browser v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "Usage: root-browser FILE.root\n       root-browser --version\n\nBrowse ROOT directories, TTrees, and 1D and 2D histograms.\n\
+const USAGE: &str = "Usage: root-browser FILE.root\n       root-browser --version\n\nBrowse ROOT directories, TTrees, graphs, and 1D and 2D histograms.\n\
     Use arrows to browse. Groups open on selection. Press Enter to close or reopen a group, s to save a plot, or q to quit.\n\
     In a small window, use Shift+arrows or drag the scrollbars to see the rest of the view.";
 
@@ -99,7 +100,7 @@ fn browse(path: &Path) -> io::Result<()> {
     drop(opening_notice);
     let (nodes, version) = match listing {
         Reply::Listing { nodes, root_version, .. } => (nodes, root_version.unwrap_or_else(|| "unknown".into())),
-        Reply::Error { error } => return Err(io::Error::other(error)),
+        Reply::Error { error, .. } => return Err(io::Error::other(error)),
         _ => return Err(io::Error::other("Expected the list of ROOT objects.")),
     };
     let mut app = Browser::new(nodes);

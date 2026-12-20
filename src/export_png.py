@@ -100,6 +100,11 @@ def canvas_image(request, script):
             raise ValueError(details[-1] if details else f"ROOT could not write the canvas (exit {run.returncode}).")
         with Image.open(path) as source:
             image = source.convert("RGB")
+    if "graph" in request:
+        graph = request["graph"]
+        count = len(graph["x"])
+        points = "1 point" if count == 1 else f"{count} points"
+        return image, f"{graph['classname']}   {points}   Non-finite {graph['skipped']}"
     h = request["histogram"]
     if "x_edges" in h:
         stats = f"{len(h['x_edges']) - 1} × {len(h['y_edges']) - 1} bins   Entries {h['entries']:g}"
@@ -120,7 +125,7 @@ def save_png(request, canvas_script):
         title = request["name"]
     else:
         image, description = canvas_image(request, canvas_script)
-        title = request["histogram"]["title"]
+        title = (request["graph"] if "graph" in request else request["histogram"])["title"]
     metadata = PngInfo()
     metadata.add_itxt("Title", title)
     metadata.add_itxt("Description", description)

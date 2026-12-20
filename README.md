@@ -1,6 +1,12 @@
 # ROOT terminal browser
 
-Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane to open a directory or a TTree. The right pane displays 1D histograms as bar charts, 2D histograms as color maps, and distributions of numeric branches. The viewer reads `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D` and the corresponding `TH2` classes.
+Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane to select an object. The right pane shows histograms, graphs, and distributions of numeric tree branches.
+
+- The browser shows `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D` as bar charts. It shows the corresponding `TH2` classes as color maps.
+- The browser shows `TGraph`, `TGraphErrors`, and `TGraphAsymmErrors` as point plots. Open a `TMultiGraph` to select one graph at a time.
+- Open a `TTree`, `TNtuple`, or `TNtupleD` to select a numeric branch.
+
+See the [release history](CHANGELOG.md) for changes in each version and the [TODO list](TODO.md) for planned work.
 
 ## Build and run
 
@@ -24,10 +30,20 @@ Run these commands from the directory where you want to keep the project.
 git clone https://github.com/anirvon/root_terminal_browser.git
 cd root_terminal_browser
 python3 build.py
-./target/release/root-browser examples/axis-demo.root
+./target/release/root-browser examples/browser-demo.root
 ```
 
-Select `spectra` to see the energy histogram and the 2D response map, or select `Events` to browse its branches. Press `q` to quit.
+The sample file contains synthetic detector data. The first plot shows a graph with asymmetric error bars. Press `i` to see its statistics. Use the arrow keys to select a group and its contents. Press `q` to quit.
+
+| Group | What to try |
+| --- | --- |
+| `graphs` | Compare a graph without errors and a graph with symmetric errors. Open `channels` to see the members of a `TMultiGraph`. |
+| `spectra` | Select one of the five 1D histogram classes. Press `r` to group bins. |
+| `maps` | Select one of the five 2D histogram classes. Press `z` to change the color scale. |
+| `trees` | Open `Events` to compare scalar and array branches. Open `Timing` or `Energy` to see a tuple. |
+| `unsupported` | Select a stored string, profile, or canvas to see the class name and project link. |
+
+You can also open `examples/axis-demo.root` to inspect the original energy histogram, response map, and event tree.
 
 ### 3. Run from any directory (optional)
 
@@ -57,21 +73,21 @@ On a Linux filesystem, the script uses `.venv`. If the checkout is on a Windows 
 
 Cargo includes the Python reader in the executable. A binary in the project's `target/` directory finds the environment through `.root-browser-venv`, even when you start it from another directory. It also supports older checkouts that use `.venv`. A standalone copy uses `python3` from your `PATH`. To select an interpreter for either case, set `ROOT_BROWSER_PYTHON` to the full path of the Python executable.
 
-To generate a new sample file, run `.root-browser-venv/bin/python examples/make_demo.py demo.root`.
+The default build can open both sample files. To create a new copy of the full sample, install PyROOT with `python3 build.py --with-root`. Then run `.root-browser-venv/bin/python examples/make_browser_demo.py demo.root`. Use a new output name. To create the smaller sample with uproot, run `.root-browser-venv/bin/python examples/make_demo.py axes.root`.
 
 ## Controls
 
 | Key | Action |
 | --- | --- |
-| Up, Down | Move the selection. Selecting a histogram or a numeric branch displays it immediately. |
+| Up, Down | Move the selection. Select a histogram, graph, or numeric branch to see its plot. |
 | Right | Move to the first child of an open group. Reopen a closed group. |
 | Left | Close an open item, or move to its parent. |
-| Enter | Close or reopen the selected directory, tree, or split branch. Retry the selected plot after a read error. |
+| Enter | Close or reopen the selected group. Retry the selected plot after a read error. |
 | r | Rebin the displayed 1D histogram. Type the number of adjacent bins per group and press Enter. Press Esc to cancel. |
 | u, U | Press lowercase u to undo one rebin. Press uppercase U to restore the original bins. |
-| x, y, z | Toggle the selected axis between linear and base-10 log scales. On a 2D histogram, z controls the color scale. A 1D chart uses x and y. |
-| 0 | Set all axes of the displayed histogram to linear. This keeps the current binning. |
-| a | Set the width-to-height ratio of the histogram. Enter a ratio such as `4:3`, `1:1`, or `1.5`. Enter `auto` or leave the prompt empty to restore the default. Esc cancels. |
+| x, y, z | Toggle the selected axis between linear and base-10 log scales. On a 2D histogram, z controls the color scale. Graphs and 1D histograms use x and y. |
+| 0 | Set all axes of the displayed plot to linear. This keeps the current binning. |
+| a | Set the width-to-height ratio of the plot. Enter a ratio such as `4:3`, `1:1`, or `1.5`. Enter `auto` or leave the prompt empty to restore the default. Esc cancels. |
 | s | Save the terminal plot pane as a PNG. Press Tab in the prompt to select the ROOT canvas. Enter saves. Esc cancels. |
 | i | Show or hide the statistics box. The setting applies to subsequent plots and PNG exports. |
 | I | Show the complete file path, the ROOT version from the file header, and the current axis titles. Use Up and Down to scroll. Press Esc to return. |
@@ -82,9 +98,27 @@ To generate a new sample file, run `.root-browser-venv/bin/python examples/make_
 
 Use your terminal's usual font zoom shortcut. If fewer than 50 columns or 15 rows fit, scrollbars appear along the edges that need them. A block in reverse video marks your position on each track. Up and Down follow the selected row and keep your horizontal position, so you can browse successive plots. To inspect another part of the plot, hold Shift and press an arrow key, drag a scrollbar, or click its track to move one page. If both bars are visible, the mouse wheel scrolls vertically over the plot and horizontally over the bottom bar. A terminal PNG includes the full plot.
 
-The navigator opens a directory, TTree, or split branch when you select it. This includes the first row when you open a file. The selection stays on the group. Press Down to select the first child. If you close the group, it stays closed until you reopen it or select it again. You can use Left and Enter while a group loads. The browser applies your last choice when the listing arrives.
+The navigator opens a directory, TTree, split branch, or TMultiGraph when you select it. This includes the first row when you open a file. The selection stays on the group. Press Down to select the first child. If you close the group, it stays closed until you reopen it or select it again. You can use Left and Enter while a group loads. The browser applies your last choice when the listing arrives.
 
-The navigator uses up to two rows for the absolute file path. Press `I` to read the full path. The navigator also shows the ROOT version recorded in the header and each stored key with its cycle number, such as `energy;1`. A `+` marks a closed group. A `-` marks an open group. A `#` marks a histogram, a period marks a branch, and a `?` marks another object type. The `>` marker and reverse video identify the selected row. Each footer shortcut shows a bold key followed by its action. A vertical bar separates shortcuts. Color terminals also show the keys in blue or cyan.
+The navigator uses up to two rows for the absolute file path. Press `I` to read the full path. The navigator also shows the ROOT version recorded in the header and each stored key with its cycle number, such as `energy;1`. A `+` marks a closed group. A `-` marks an open group. A `#` marks a histogram. A `*` marks a graph. A period marks a branch. A `?` marks an unsupported object type. The `>` marker and reverse video identify the selected row. Each footer shortcut shows a bold key followed by its action. A vertical bar separates shortcuts. Color terminals also show the keys in blue or cyan.
+
+If the browser cannot display an object type, the right pane shows its class and a link to the [GitHub project](https://github.com/anirvon/root_terminal_browser). You can copy the address if your terminal cannot open the link. A read error has a separate message.
+
+## Graph display
+
+The browser uses the stored X and Y coordinates. Each `*` marks a point. The browser keeps points with the same X coordinate. Points in the same terminal cell share one marker. A marker stays visible where error bars cross it.
+
+| Class | Error bars |
+| --- | --- |
+| `TGraph` | None. |
+| `TGraphErrors` | The two sides of each error bar have the same length in data units. |
+| `TGraphAsymmErrors` | Each axis has separate lower and upper errors. The browser uses all four values. |
+
+A horizontal bar uses `-` and a vertical bar uses `|`. A `+` marks a crossing. Increase the terminal size or save a ROOT canvas to see short bars.
+
+Press `x` or `y` to use a log scale. The browser hides points with a zero or negative coordinate on that axis. It clips error bars at the edge of the plot. Press `0` to restore linear scales. Graphs have no bins to group.
+
+The text below the plot gives the number of finite points and the graph class. It also gives the visible count if the log scale hides points. The browser skips non-finite coordinate pairs and reports their count. Press `i` to see the mean and standard deviation of X and Y for all finite points. Each point has the same weight.
 
 ## Histogram display
 
@@ -119,10 +153,10 @@ Numeric axes use the stored ROOT division settings. A positive division count us
 
 ### Save a PNG
 
-Press `s` while a histogram is visible. Choose one of the two outputs.
+Press `s` while a plot is visible. Choose one of the two outputs.
 
-- **Terminal plot pane** (default). Press Enter to save a file such as `energy-terminal.png`. The PNG captures the right pane as it appeared when you pressed `s`. It includes the histogram, axis titles, ticks, labels, palette, and visible statistics box. The image preserves the pane dimensions and terminal color mode. It uses DejaVu Sans Mono and light text on black.
-- **ROOT plot**. Press Tab, then Enter to save a file such as `energy.png`. PyROOT draws 1D histograms and branch histograms with `HIST`. It draws 2D histograms with `COLZ`. It uses the current bins, axis titles, log scales, and statistics box setting. When a positive bin reaches the upper limit of a linear 1D plot, the canvas adds the ROOT top margin (5% by default). Both outputs use the eight ROOT COLZ color levels.
+- **Terminal plot pane** (default). Press Enter to save a file such as `energy-terminal.png`. The PNG captures the right pane as it appeared when you pressed `s`. It includes the plot, axis titles, ticks, labels, palette, and visible statistics box. The image preserves the pane dimensions and terminal color mode. It uses DejaVu Sans Mono and light text on black.
+- **ROOT plot**. Press Tab, then Enter to save a file such as `energy.png`. PyROOT draws 1D histograms and branch histograms with `HIST`. It draws 2D histograms with `COLZ`. It draws graphs with points and their stored error bars. Both outputs use the current axis titles, log scales, and statistics box setting. When a positive bin reaches the upper limit of a linear 1D plot, the canvas adds the ROOT top margin (5% by default). For 2D histograms, both outputs use the eight ROOT COLZ color levels.
 
 If terminal PNG export reports a missing font, copy `DejaVuSansMono.ttf` and `DejaVuSansMono-Bold.ttf` into `~/.local/share/fonts/`. On Ubuntu, the `fonts-dejavu-core` package contains both files. To use this directory with older versions of Pillow, set `export XDG_DATA_DIRS="$HOME/.local/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"` before you start the viewer.
 
@@ -148,7 +182,7 @@ Memory is proportional set size (PSS) for the viewer and its child processes, ro
 
 The stripped release executable occupied 1.11 MiB on disk. In a separate installation test, a fresh default Python environment occupied 129.8 MiB in apparent size. Installing PyROOT with `--with-root` increased the same environment to 695.0 MiB. Both figures exclude the Rust build directory and the system Python installation.
 
-The reader sends stored histogram metadata as JSON. For 1D histograms, the bin edges, bin contents, and stored variances follow as little-endian doubles. For 2D histograms, the bin contents use this format. The terminal waits for keyboard input, a reader reply, or a signal. The viewer sets `OPENBLAS_NUM_THREADS=1` for the reader if the variable is unset. Set this variable before starting the viewer to select a different thread count.
+The reader sends histogram and graph metadata as JSON. Graph coordinates and error arrays follow as little-endian doubles. For 1D histograms, the bin edges, bin contents, and stored variances follow as little-endian doubles. For 2D histograms, the bin contents use this format. The terminal waits for keyboard input, a reader reply, or a signal. The viewer sets `OPENBLAS_NUM_THREADS=1` for the reader if the variable is unset. Set this variable before starting the viewer to select a different thread count.
 
 The reader keeps one container, such as the current TTree or directory, so that browsing its children reuses its metadata. It disables the uproot object and array caches and collects unused objects after each request. Returning to a plot can require another read. For a numeric branch, the reader keeps finite values for the bin count while the chunks fit in a 64 MiB budget. If they exceed the budget, it releases the chunks and reads the baskets again.
 
@@ -168,8 +202,8 @@ To run all checks before a release, use `make release-tests`. To see the availab
 
 | Command | What the test checks |
 | --- | --- |
-| `make unit` | Rust unit tests and Python reader tests for ROOT keys, bins, statistics, and tree branches. |
-| `make terminal` | Keyboard controls, color modes, branch selection, terminal restoration, and both PNG outputs. |
+| `make unit` | Rust and Python tests for ROOT keys, bins, graph points, errors, statistics, and tree branches. The reader also checks each object in the full sample file. |
+| `make terminal` | Keyboard controls, color modes, branch selection, asymmetric error bars, the link for unsupported objects, terminal restoration, and both PNG outputs. |
 | `make layout` | Cell positions of axes, tick labels, the palette, statistics boxes, and controls. The matrix covers TH1D and TH2D, all log-axis combinations, three aspect settings, four color modes, and six terminal sizes. Additional cases check long labels, wide characters, prompts during resize, and scrolling at 24×8 and 12×4. |
 | `make integrity` | Input file integrity during navigation, rebinning, changes to the view, export, an export error, normal exit, Ctrl+C, and a failed open. The test uses writable and read-only files and opens them through a symbolic link. |
 | `make fuzz` | Random bin contents, edges, rebin factors, axis settings, and plot dimensions in Rust. The Python reader receives random bytes, truncated and mutated ROOT files, and valid and invalid object paths. Each reader process has limits on time, memory, and output size. |
@@ -192,7 +226,7 @@ On a Rust failure, use the reported case seed with `make fuzz-render SEED=<case-
 .root-browser-venv/bin/python tests/terminal_monkey.py --replay test-artifacts/monkey-731-EXAMPLE/trace.json
 ```
 
-Git excludes the build directory, local Python environments, failure artifacts, and ROOT or PNG files generated in the project root. The tests create their ROOT fixtures from source.
+Git excludes the build directory, local Python environments, failure artifacts, and ROOT or PNG files generated in the project root. The tests use the two sample files in `examples/` and create other ROOT files in temporary directories.
 
 ## License
 

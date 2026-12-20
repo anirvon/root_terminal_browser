@@ -1,13 +1,13 @@
 [package]
 name = "root-browser"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Browse ROOT histograms and trees in a Linux terminal"
+description = "Browse ROOT histograms, graphs, and trees in a Linux terminal"
 license = "MIT"
 repository = "https://github.com/anirvon/root_terminal_browser"
 readme = "README.md"
-keywords = ["root", "histogram", "cern", "terminal"]
+keywords = ["root", "histogram", "graph", "cern", "terminal"]
 categories = ["command-line-utilities", "science", "visualization"]
 
 [workspace]

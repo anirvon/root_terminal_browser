@@ -1,0 +1,28 @@
+# ROOT browser priorities
+
+## Next priority
+
+- [ ] Open a saved `TCanvas` as a group. Let the user open each `TPad` and select its histograms and graphs.
+- [ ] Keep the order of objects in each pad. Show the class and the project link for each unsupported object.
+
+## Other 1D and 2D objects
+
+- [ ] Show the bin means and errors of a `TProfile`. Use a color map for a `TProfile2D`. Keep empty bins distinct from bins with a mean of zero.
+- [ ] Show a `TEfficiency` with its lower and upper errors.
+- [ ] Open `THStack`, `TList`, and `TObjArray` as groups.
+
+## Deferred graphs
+
+3D objects are outside the current scope. This includes `TH3` and graphs that store X, Y, and Z coordinates. Keep the following options for a later review.
+
+- [ ] Read `TGraph2D`, `TGraph2DErrors`, and `TGraph2DAsymmErrors`. Keep the X, Y, and Z coordinates and their error arrays together.
+- [ ] Show the points in the XY plane. Use the existing color scale for Z. Leave the space between points empty.
+- [ ] Let the user switch between the XY, YZ, and ZX planes. Move the axis titles, log settings, and error bars with the coordinates.
+- [ ] Check the terminal view and both PNG outputs with unequal lower and upper errors on all three axes.
+
+## Other deferred graph classes
+
+- [ ] Show the displaced ends of error bars in `TGraphBentErrors`.
+- [ ] Show the separate sets of Y errors in `TGraphMultiErrors`.
+- [ ] Show angle and radius for `TGraphPolar` and the stored quantiles for `TGraphQQ`.
+- [ ] Connect the vertices of a `TCutG` in the stored order.

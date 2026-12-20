@@ -1,7 +1,6 @@
 use crate::browser::{Browser, StatsBox, View};
-use crate::heatmap::map_axes;
-use crate::plot::{one_axes, Axis};
-use crate::reader::Reader;
+use crate::plot::Axis;
+use crate::reader::{Graph, Heatmap, Histogram, Reader};
 use serde::Serialize;
 use std::io;
 
@@ -22,11 +21,21 @@ pub struct SavePrompt {
 }
 
 #[derive(Serialize)]
-struct Canvas<'a, T> {
+#[serde(rename_all = "lowercase")]
+enum Content<'a> {
+    Histogram(&'a Histogram),
+    #[serde(rename = "histogram")]
+    Map(&'a Heatmap),
+    Graph(&'a Graph),
+}
+
+#[derive(Serialize)]
+struct Canvas<'a> {
     op: &'static str,
     directory: &'a str,
     name: &'a str,
-    histogram: &'a T,
+    #[serde(flatten)]
+    content: Content<'a>,
     axes: Vec<Axis>,
     stats_box: Option<StatsBox>,
     aspect: Option<f64>,
@@ -40,17 +49,13 @@ impl SavePrompt {
             return reader.send(&serde_json::json!({"op": "save", "directory": directory, "name": name, "frame": self.frame}));
         }
         let stats_box = if app.show_stats { app.view.stats_box() } else { None };
-        match &app.view {
-            View::Plot(history) => {
-                let h = history.last().unwrap();
-                let (x, y) = one_axes(h, app.scales).map_err(io::Error::other)?;
-                reader.send(&Canvas { op: "save", directory, name, histogram: h, axes: vec![x, y], stats_box, aspect: app.aspect })
-            }
-            View::Map(h) => {
-                let (x, y, z) = map_axes(h, app.scales).map_err(io::Error::other)?;
-                reader.send(&Canvas { op: "save", directory, name, histogram: h, axes: vec![x, y, z], stats_box, aspect: app.aspect })
-            }
-            View::Message(_) => Err(io::Error::other("Select a histogram to save.")),
-        }
+        let content = match &app.view {
+            View::Plot(history) => Content::Histogram(history.last().unwrap()),
+            View::Map(h) => Content::Map(h),
+            View::Graph(g) => Content::Graph(g),
+            View::Message(_) | View::Unsupported(_) => return Err(io::Error::other("Select a plot to save.")),
+        };
+        let axes = app.view.info(app.scales).unwrap().axes.map_err(io::Error::other)?;
+        reader.send(&Canvas { op: "save", directory, name, content, axes, stats_box, aspect: app.aspect })
     }
 }

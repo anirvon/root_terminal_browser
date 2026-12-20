@@ -1,5 +1,8 @@
-use crate::reader::{AxisStats, Heatmap, Histogram, Kind, Node, Reader, Reply};
+use crate::reader::{AxisStats, Graph, Heatmap, Histogram, Kind, Node, Reader, Reply};
 use crate::export::{Frame, SavePrompt};
+use crate::heatmap::map_axes;
+use crate::plot::{one_axes, Axis};
+use crate::ticks::AxisStyle;
 use crossterm::event::KeyCode;
 use serde_json::Value;
 use std::io;
@@ -13,8 +16,16 @@ pub struct Row {
 
 pub enum View {
     Message(String),
+    Unsupported(String),
     Plot(Vec<Histogram>),
     Map(Heatmap),
+    Graph(Box<Graph>),
+}
+
+pub struct PlotInfo<'a> {
+    pub labels: Vec<&'a str>,
+    pub styles: &'a [AxisStyle],
+    pub axes: Result<Vec<Axis>, &'static str>,
 }
 
 #[derive(serde::Serialize)]
@@ -36,6 +47,24 @@ pub fn entry_count(value: f64) -> String {
 }
 
 impl View {
+    pub fn is_plot(&self) -> bool { matches!(self, View::Plot(_) | View::Map(_) | View::Graph(_)) }
+
+    pub fn info(&self, scales: Scales) -> Option<PlotInfo<'_>> {
+        Some(match self {
+            View::Plot(history) => {
+                let h = history.last()?;
+                PlotInfo { labels: vec![&h.x_label, &h.y_label], styles: &h.styles, axes: one_axes(h, scales).map(|(x, y)| vec![x, y]) }
+            }
+            View::Map(h) => PlotInfo {
+                labels: vec![&h.x_label, &h.y_label, &h.z_label], styles: &h.styles, axes: map_axes(h, scales).map(|(x, y, z)| vec![x, y, z]),
+            },
+            View::Graph(g) => PlotInfo {
+                labels: vec![&g.x_label, &g.y_label], styles: &g.styles, axes: g.axes(scales).map(|(x, y)| vec![x, y]),
+            },
+            View::Message(_) | View::Unsupported(_) => return None,
+        })
+    }
+
     pub fn stats_box(&self) -> Option<StatsBox> {
         let mut fields = Vec::new();
         let mut axis = |labels: [&'static str; 2], stats: Option<AxisStats>| {
@@ -54,9 +83,14 @@ impl View {
                 axis(["Mean y", "Std Dev y"], h.stats[1]);
                 entry_count(h.entries)
             }
-            View::Message(_) => return None,
+            View::Graph(g) => {
+                axis(["Mean x", "Std Dev x"], g.stats[0]);
+                axis(["Mean y", "Std Dev y"], g.stats[1]);
+                g.x.len().to_string()
+            }
+            View::Message(_) | View::Unsupported(_) => return None,
         };
-        fields.insert(0, ("Entries", entries));
+        fields.insert(0, (if matches!(self, View::Graph(_)) { "Points" } else { "Entries" }, entries));
         Some(StatsBox { fields })
     }
 }
@@ -99,7 +133,7 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(nodes: Vec<Node>) -> Self {
-        let message = if nodes.is_empty() { "This ROOT file is empty." } else { "Use the arrows to select a histogram or branch." };
+        let message = if nodes.is_empty() { "This ROOT file is empty." } else { "Use the arrows to select a histogram, graph, or branch." };
         Self {
             rows: Self::rows_at(nodes, 0).collect(),
             selected: 0,
@@ -189,7 +223,7 @@ impl Browser {
                               else { row.detail.as_deref().unwrap_or(&row.node.classname) };
                 View::Message(message.into())
             }
-            Kind::Other => View::Message(format!("Display unavailable for {}.", row.node.classname)),
+            Kind::Other => View::Unsupported(row.node.classname.clone()),
             _ => {
                 if self.pending.is_none() {
                     reader.request("plot", &self.path())?;
@@ -261,7 +295,7 @@ impl Browser {
                 _ => (),
             }
         }
-        if matches!(self.view, View::Message(_)) {
+        if !self.view.is_plot() {
             return false;
         }
         match key {
@@ -304,7 +338,7 @@ impl Browser {
             return Ok(());
         }
         if key == KeyCode::Char('s') && self.pending.is_none() && self.rebin_input.is_none() && self.aspect_input.is_none()
-            && !matches!(self.view, View::Message(_)) {
+            && self.view.is_plot() {
             self.notice.clear();
             self.save_input = snapshot().map(|frame| SavePrompt { directory: String::new(), terminal: true, frame });
             return Ok(());
@@ -312,7 +346,7 @@ impl Browser {
         if self.plot_key(key) {
             return Ok(());
         }
-        if key == KeyCode::Char('i') { self.show_stats = !self.show_stats; return Ok(()); }
+        if key == KeyCode::Char('i') && !matches!(self.view, View::Unsupported(_)) { self.show_stats = !self.show_stats; return Ok(()); }
         if key == KeyCode::Char('I') { self.file_info = Some(0); return Ok(()); }
         if self.rows.is_empty() {
             return Ok(());
@@ -383,14 +417,20 @@ impl Browser {
                 self.scales = Scales::default();
                 self.view = View::Map(heatmap);
             }
+            Reply::Graph { graph, .. } => {
+                self.plot_revision += 1;
+                self.scales = Scales::default();
+                self.view = View::Graph(graph);
+            }
             Reply::Saved { saved } => {
                 if let Some(dir) = std::path::Path::new(&saved).parent() { self.save_directory = dir.display().to_string(); }
                 self.notice = format!("Saved {saved}");
             }
-            Reply::Error { error } if matches!(work, Work::Save(_)) => self.notice = error,
-            Reply::Error { error } => self.view = View::Message(error),
+            Reply::Error { error, .. } if matches!(work, Work::Save(_)) => self.notice = error,
+            Reply::Error { unsupported: true, .. } => self.view = View::Unsupported(self.rows[index].node.classname.clone()),
+            Reply::Error { error, .. } => self.view = View::Message(error),
         }
-        if index != self.selected || self.container_open.is_some() || (matches!(work, Work::Save(_)) && matches!(self.view, View::Message(_))) {
+        if index != self.selected || self.container_open.is_some() || (matches!(work, Work::Save(_)) && !self.view.is_plot()) {
             self.preview(reader)?;
         }
         Ok(())

@@ -1,5 +1,6 @@
-"""Read ROOT objects for the terminal browser. Binary histogram arrays follow their JSON header when requested."""
+"""Read ROOT objects for the terminal browser. Binary arrays follow their JSON header when requested."""
 
+from collections import Counter
 import gc
 import json
 from queue import Queue
@@ -11,6 +12,12 @@ from pathlib import Path
 HISTOGRAM_1D = {f"TH1{suffix}" for suffix in "CDFIS"}
 HISTOGRAM_2D = {f"TH2{suffix}" for suffix in "CDFIS"}
 HISTOGRAM_CLASSES = HISTOGRAM_1D | HISTOGRAM_2D
+GRAPH_CLASSES = {"TGraph", "TGraphErrors", "TGraphAsymmErrors"}
+GRAPH_ARRAYS = ("x", "y", "ex_low", "ex_high", "ey_low", "ey_high")
+
+
+class UnsupportedBranch(ValueError):
+    """The branch cannot supply numeric values for a histogram."""
 
 
 def send(reply):
@@ -21,14 +28,26 @@ def list_objects(obj):
     nodes = []
     if isinstance(obj, uproot.ReadOnlyDirectory):
         for key, classname in obj.classnames(recursive=False, cycle=True).items():
-            if classname in ("TDirectory", "TDirectoryFile", "TTree", "TNtuple", "TNtupleD"):
+            if classname in ("TDirectory", "TDirectoryFile", "TTree", "TNtuple", "TNtupleD", "TMultiGraph"):
                 kind = "container"
             elif classname in HISTOGRAM_CLASSES:
                 kind = "histogram"
+            elif classname in GRAPH_CLASSES:
+                kind = "graph"
             else:
                 kind = "other"
             nodes.append(dict(key=key, name=key, kind=kind, classname=classname))
         detail = f"{len(nodes)} object" if len(nodes) == 1 else f"{len(nodes)} objects"
+    elif obj.classname == "TMultiGraph":
+        graphs = obj.member("fGraphs") or ()
+        names = [graph.member("fName", none_if_missing=True) or "Graph" for graph in graphs]
+        counts = Counter(names)
+        for index, (graph, name) in enumerate(zip(graphs, names)):
+            kind = "graph" if graph.classname in GRAPH_CLASSES else "other"
+            if counts[name] > 1:
+                name = f"{name} {index + 1}"
+            nodes.append(dict(key=index, name=name, kind=kind, classname=graph.classname))
+        detail = "1 graph" if len(nodes) == 1 else f"{len(nodes)} graphs"
     else:
         for index, branch in enumerate(obj.branches):
             kind = "container" if len(branch.branches) else "branch"
@@ -113,6 +132,50 @@ def stored_histogram(obj):
                 stats=histogram_statistics(obj, values[1:-1], 0), styles=[axis_style(obj.axis()), axis_style(obj.member("fYaxis"))])
 
 
+def stored_graph(obj):
+    count = obj.member("fNpoints")
+    if count <= 0:
+        raise ValueError("This graph has no points.")
+    x, y = obj.member("fX"), obj.member("fY")
+    if x.shape != (count,) or y.shape != (count,):
+        raise ValueError("The graph coordinates do not match the point count.")
+    finite = np.isfinite(x) & np.isfinite(y)
+    skipped = count - np.count_nonzero(finite)
+    if skipped == count:
+        raise ValueError(f"No finite points in this graph ({count} skipped).")
+    if skipped:
+        x, y = x[finite], y[finite]
+
+    def errors(member):
+        values = obj.member(member)
+        if values.shape != (count,):
+            raise ValueError("The graph error array does not match the point count.")
+        if skipped:
+            values = values[finite]
+        if not np.all(np.isfinite(values)) or np.any(values < 0):
+            raise ValueError("This graph has an invalid error bar.")
+        return values
+
+    # ROOT can save axis titles in a frame histogram or in the semicolon fields of the title.
+    title, *labels = obj.member("fTitle").split(";")
+    graph = dict(classname=obj.classname, title=title or obj.member("fName") or obj.classname, x=x, y=y, skipped=skipped)
+    frame = obj.member("fHistogram", none_if_missing=True)
+    axes = [frame.member("fXaxis"), frame.member("fYaxis")] if frame is not None else []
+    if axes:
+        graph["styles"] = [axis_style(axis) for axis in axes]
+    for i, letter in enumerate("xy"):
+        axis_title = axes[i].member("fTitle") if axes else ""
+        label = labels[i] if i < len(labels) else ""
+        graph[f"{letter}_label"] = axis_title or label or letter.upper()
+        if obj.classname == "TGraphErrors":
+            graph[f"e{letter}_low"] = graph[f"e{letter}_high"] = errors(f"fE{letter.upper()}")
+        elif obj.classname == "TGraphAsymmErrors":
+            for side in ("low", "high"):
+                graph[f"e{letter}_{side}"] = errors(f"fE{letter.upper()}{side}")
+    graph["stats"] = [axis_statistics(v.mean(dtype=np.longdouble), v.var(dtype=np.longdouble)) for v in (x, y)]
+    return graph
+
+
 def numeric_chunks(branch, canceled):
     offsets = branch.entry_offsets
     for start, stop in zip(offsets, offsets[1:]):
@@ -120,10 +183,10 @@ def numeric_chunks(branch, canceled):
             raise InterruptedError("Selection changed.")
         data = branch.array(entry_start=start, entry_stop=stop, library="ak", array_cache=None)
         if ak.fields(data):
-            raise ValueError(f"This branch contains records ({branch.typename}). Select a numeric branch.")
+            raise UnsupportedBranch(f"This branch contains records ({branch.typename}). Select a numeric branch.")
         values = ak.to_numpy(ak.flatten(data, axis=None))
         if values.dtype.kind not in "biuf":
-            raise ValueError(f"This branch contains {branch.typename}. Select a numeric branch.")
+            raise UnsupportedBranch(f"This branch contains {branch.typename}. Select a numeric branch.")
         finite = np.isfinite(values)
         yield values[finite], len(values) - np.count_nonzero(finite)
 
@@ -201,6 +264,25 @@ def send_arrays(header, arrays):
         raise SystemExit(1) from error
 
 
+def read_multigraph(directory, key):
+    # Uproot cannot read some display data in these classes. Skip only these members of the group
+    # so that a mixed TMultiGraph still gives access to the supported graphs.
+    classes = directory.file.custom_classes
+    if classes is None:
+        return directory[key]
+    saved = {name: classes.get(name) for name in ("TGraphPolar", "TGraphMultiErrors")}
+    try:
+        for name in saved:
+            classes[name] = uproot.model.unknown_class(name)
+        return directory[key]
+    finally:
+        for name, model in saved.items():
+            if model is None:
+                classes.pop(name, None)
+            else:
+                classes[name] = model
+
+
 class ContainerCache:
     """Keep the last listed container or the parent of the last plot."""
 
@@ -217,9 +299,16 @@ class ContainerCache:
         else:
             obj, start = self.root, 0
         for key in parent[start:]:
-            obj = obj[key]
+            if isinstance(obj, type(self.root)) and obj.key(key).classname() == "TMultiGraph":
+                obj = read_multigraph(obj, key)
+            else:
+                obj = obj[key]
         self.path, self.container = parent, obj
-        return obj if listing or not path else obj[path[-1]]
+        if listing or not path:
+            return obj
+        if getattr(obj, "classname", None) == "TMultiGraph":
+            return obj.member("fGraphs")[path[-1]]
+        return obj[path[-1]]
 
 
 def handle_request(containers, request, canceled, canvas_script):
@@ -235,6 +324,16 @@ def handle_request(containers, request, canceled, canvas_script):
     obj = containers.resolve(request["path"], listing)
     if listing:
         send(list_objects(obj))
+    elif obj.classname in GRAPH_CLASSES:
+        graph = stored_graph(obj)
+        if request.get("format") == "f64le-v2":
+            arrays = [graph.pop(key, ()) for key in GRAPH_ARRAYS]
+            send_arrays(dict(graph=graph, binary_lengths=[len(values) for values in arrays]), arrays)
+        else:
+            for key in GRAPH_ARRAYS:
+                if key in graph:
+                    graph[key] = graph[key].tolist()
+            send(dict(graph=graph))
     elif obj.classname in HISTOGRAM_2D:
         heatmap = stored_heatmap(obj)
         if request.get("format") in ("f64le", "f64le-v2"):
@@ -261,7 +360,7 @@ def handle_request(containers, request, canceled, canvas_script):
 
 def serve(filename, canvas_script):
     try:
-        root = uproot.open(Path(filename), object_cache=None, array_cache=None)
+        root = uproot.open(Path(filename), object_cache=None, array_cache=None, custom_classes=dict(uproot.classes))
     except Exception as error:
         raise ValueError(f"Not a readable ROOT file: {filename} ({error})") from error
     with root:
@@ -280,6 +379,8 @@ def serve(filename, canvas_script):
         while (item := requests.get()) is not None:
             try:
                 handle_request(containers, *item, canvas_script)
+            except UnsupportedBranch as error:
+                send(dict(error=str(error), unsupported=True))
             except Exception as error:
                 send(dict(error=str(error) or type(error).__name__))
             del item

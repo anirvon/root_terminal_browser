@@ -1,7 +1,8 @@
 use crate::browser::Scales;
+use crate::graph::graph_chart;
 use crate::heatmap::{map_axes, map_grid};
 use crate::plot::{chart, one_axes};
-use crate::reader::{Heatmap, Histogram};
+use crate::reader::{Graph, Heatmap, Histogram};
 use crate::ticks::AxisStyle;
 use std::env;
 
@@ -89,6 +90,27 @@ fn check_case(seed: u64) {
         assert_eq!(grid.levels.len(), height * columns);
         assert_eq!(grid.filled.len(), height * columns);
         assert!(grid.levels.iter().flatten().all(|&level| level <= 7));
+    }
+
+    let mut graph = Graph {
+        x: (0..nx).map(|_| rng.value()).collect(), y: (0..nx).map(|_| rng.value()).collect(),
+        styles: [rng.style(), rng.style()], ..Default::default()
+    };
+    if rng.below(2) == 1 {
+        for errors in [&mut graph.ex_low, &mut graph.ex_high, &mut graph.ey_low, &mut graph.ey_high] {
+            errors.extend((0..nx).map(|_| rng.value().abs()));
+        }
+    }
+    let visible = (0..nx).filter(|&i| (!scales.x || graph.x[i] > 0.) && (!scales.y || graph.y[i] > 0.)).count();
+    let axes = graph.axes(scales);
+    assert_eq!(axes.is_ok(), visible > 0);
+    if let Ok((x, y)) = axes {
+        let chart = graph_chart(&graph, width, height, x, y);
+        assert_eq!(chart.visible, visible);
+        assert_eq!(chart.filled.len(), height * (width - chart.gutter));
+        assert!(chart.lines.iter().all(|line| line.len() == width));
+        let markers = chart.lines[..height].iter().map(|line| line[chart.gutter..].matches('*').count()).sum::<usize>();
+        assert!((1..=visible).contains(&markers));
     }
 }
 

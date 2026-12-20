@@ -15,27 +15,69 @@ def visible_edges(edges, axis):
     return first, array("d", [axis["low"], *edges[first + 1:]])
 
 
-def corner_bins(edges, logarithmic, frame, origins, size, pixels):
+def positions(values, axis):
+    values = np.asarray(values, dtype=np.longdouble)
+    low, high = np.longdouble(axis["low"]), np.longdouble(axis["high"])
+    if low == high:
+        return np.full(values.shape, 0.5)
+    if axis["log"]:
+        if high / 2 <= low:
+            return np.log1p((values - low) / low) / np.log1p((high - low) / low)
+        return (np.log(values) - np.log(low)) / (np.log(high) - np.log(low))
+    return (values - low) / (high - low)
+
+
+def corner_bins(edges, axis, frame, origins, size, pixels):
     # Sample one point per canvas pixel across the box at each end of this axis.
-    edges = np.asarray(edges, dtype=np.longdouble)
-    if logarithmic:
-        edges = np.log1p((edges - edges[0]) / edges[0]) if edges[-1] / 2 <= edges[0] else np.log(edges)
-    boundaries = (edges[1:-1] - edges[0]) / (edges[-1] - edges[0])
+    boundaries = positions(edges[1:-1], axis)
     count = max(1, round(size * pixels))
     offsets = (np.arange(count) + 0.5) * size / count
     return [np.searchsorted(boundaries, (origin + offsets - frame[0]) / (frame[1] - frame[0]), side="right") for origin in origins]
 
 
-def map_stats_origin(canvas, xe, ye, axes, filled, width, height):
+def stats_origin(canvas, x, y, axes, filled, width, height):
     left, right = canvas.GetLeftMargin(), 1.0 - canvas.GetRightMargin()
     bottom, top = canvas.GetBottomMargin(), 1.0 - canvas.GetTopMargin()
     xs, ys = (left + 0.01, right - 0.01 - width), (bottom, top - height)
-    xbins = corner_bins(xe, axes[0]["log"], (left, right), xs, width, canvas.GetWw())
-    ybins = corner_bins(ye, axes[1]["log"], (bottom, top), ys, height, canvas.GetWh())
     corners = [(1, 1), (0, 1), (0, 0), (1, 0)]
-    scores = [np.count_nonzero(filled[np.ix_(ybins[y], xbins[x])]) for x, y in corners]
-    x, y = corners[int(np.argmin(scores))]
-    return xs[x], ys[y]
+    if filled is None:
+        # Count graph points under each candidate box.
+        px = left + (right - left) * positions(x, axes[0])
+        py = bottom + (top - bottom) * positions(y, axes[1])
+        scores = [np.count_nonzero((px >= xs[i]) & (px <= xs[i] + width) & (py >= ys[j]) & (py <= ys[j] + height)) for i, j in corners]
+    else:
+        xbins = corner_bins(x, axes[0], (left, right), xs, width, canvas.GetWw())
+        ybins = corner_bins(y, axes[1], (bottom, top), ys, height, canvas.GetWh())
+        scores = [np.count_nonzero(filled[np.ix_(ybins[j], xbins[i])]) for i, j in corners]
+    i, j = corners[int(np.argmin(scores))]
+    return xs[i], ys[j]
+
+
+def draw_graph(ROOT, graph, axes):
+    x, y = np.asarray(graph["x"], dtype=np.float64), np.asarray(graph["y"], dtype=np.float64)
+    visible = np.ones(len(x), dtype=bool)
+    if axes[0]["log"]:
+        visible &= x > 0
+    if axes[1]["log"]:
+        visible &= y > 0
+    x, y = x[visible], y[visible]
+    count = len(x)
+    if not count:
+        raise ValueError("No visible points on the selected axes.")
+
+    def errors(*keys):
+        return [np.asarray(graph[key], dtype=np.float64)[visible] for key in keys]
+
+    if graph["classname"] == "TGraphAsymmErrors":
+        points = ROOT.TGraphAsymmErrors(count, x, y, *errors("ex_low", "ex_high", "ey_low", "ey_high"))
+    elif graph["classname"] == "TGraphErrors":
+        points = ROOT.TGraphErrors(count, x, y, *errors("ex_low", "ey_low"))
+    else:
+        points = ROOT.TGraph(count, x, y)
+    points.SetMarkerStyle(20)
+    points.Draw("P")
+    # Keep the graph alive until ROOT writes the canvas.
+    return points, x, y
 
 
 def draw(request):
@@ -43,7 +85,8 @@ def draw(request):
 
     ROOT.PyConfig.IgnoreCommandLineOptions = True
     ROOT.gROOT.SetBatch(True)
-    h = request["histogram"]
+    is_graph = "graph" in request
+    h = request["graph"] if is_graph else request["histogram"]
     axes = request["axes"]
     is_map = len(axes) == 3
     name = request["name"].rsplit("/", 1)[-1].rsplit(";", 1)[0]
@@ -53,11 +96,12 @@ def draw(request):
     canvas.SetCanvasSize(width, height)
     canvas.SetLogx(axes[0]["log"])
     canvas.SetLogy(axes[1]["log"])
-    ix, xe = visible_edges(h["x_edges"] if is_map else h["edges"], axes[0])
-    nx = len(xe) - 1
-    if is_map:
+    if is_graph:
+        hist = ROOT.TH2D(name, "", 1, axes[0]["low"], axes[0]["high"], 1, axes[1]["low"], axes[1]["high"])
+    elif is_map:
+        ix, xe = visible_edges(h["x_edges"], axes[0])
         iy, ye = visible_edges(h["y_edges"], axes[1])
-        ny = len(ye) - 1
+        nx, ny = len(xe) - 1, len(ye) - 1
         hist = ROOT.TH2D(name, "", nx, xe, ny, ye)
         contents = np.frombuffer(hist.GetArray(), dtype="float64", count=hist.GetNcells()).reshape(ny + 2, nx + 2)
         stride = len(h["x_edges"]) - 1
@@ -73,6 +117,8 @@ def draw(request):
         palette = array("i", [ROOT.TColor.GetColor(color) for color in colors])
         ROOT.gStyle.SetPalette(len(palette), palette)
     else:
+        ix, xe = visible_edges(h["edges"], axes[0])
+        nx = len(xe) - 1
         hist = ROOT.TH1D(name, "", nx, xe)
         contents = np.frombuffer(hist.GetArray(), dtype="float64", count=nx + 2)
         contents[:] = [h["underflow"], *h["values"][ix:], h["overflow"]]
@@ -88,7 +134,8 @@ def draw(request):
     hist.SetDirectory(0)
     hist.SetStats(False)
     hist.SetTitle(h["title"])
-    hist.SetEntries(h["entries"] if h.get("finite") is None else h["finite"])
+    if not is_graph:
+        hist.SetEntries(h["entries"] if h.get("finite") is None else h["finite"])
     hist.GetXaxis().CenterTitle()
     # Leave room for the intermediate log labels below the frame on either scale.
     hist.GetXaxis().SetTitleOffset(1.3 * hist.GetXaxis().GetTitleOffset())
@@ -101,29 +148,35 @@ def draw(request):
             more_labels |= high / low <= 10 or math.ceil(math.log10(low)) >= math.floor(math.log10(high))
         axis.SetMoreLogLabels(more_labels)
         axis.SetNoExponent(style["plain_log"])
-    low, high = axes[-1]["low"], axes[-1]["high"]
-    if low == high:
-        pad = abs(low) * 0.05 or 0.5
-        low, high = low - pad, high + pad
-    elif not is_map and not axes[1]["log"] and high > 0 and contents[1:-1].max() == high:
-        margin = ROOT.gStyle.GetHistTopMargin()
-        high = min(sys.float_info.max, high + (margin * high - margin * low))
-    hist.SetMinimum(low)
-    hist.SetMaximum(high)
-    if is_map:
-        hist.SetContour(len(palette))
-    hist.Draw("COLZ" if is_map else "HIST")
+    if is_graph:
+        hist.Draw("AXIS")
+        points, x, y = draw_graph(ROOT, h, axes)
+    else:
+        low, high = axes[-1]["low"], axes[-1]["high"]
+        if low == high:
+            pad = abs(low) * 0.05 or 0.5
+            low, high = low - pad, high + pad
+        elif not is_map and not axes[1]["log"] and high > 0 and contents[1:-1].max() == high:
+            margin = ROOT.gStyle.GetHistTopMargin()
+            high = min(sys.float_info.max, high + (margin * high - margin * low))
+        hist.SetMinimum(low)
+        hist.SetMaximum(high)
+        if is_map:
+            hist.SetContour(len(palette))
+        hist.Draw("COLZ" if is_map else "HIST")
     stats = request["stats_box"]
     if stats:
         # Use the same statistics as the terminal even if log axes required clipping bins.
         width, height = 0.225, 0.038 * len(stats["fields"])
-        if is_map:
+        if is_graph:
+            left, bottom = stats_origin(canvas, x, y, axes, None, width, height)
+        elif is_map:
             visible = contents[1:-1, 1:-1]
             filled = visible > 0 if axes[2]["log"] else visible != 0
             if not axes[2]["log"] and hist.GetSumw2N():
                 errors2 = np.frombuffer(hist.GetSumw2().GetArray(), dtype="float64", count=hist.GetNcells()).reshape(ny + 2, nx + 2)
                 filled |= errors2[1:-1, 1:-1] > 0
-            left, bottom = map_stats_origin(canvas, xe, ye, axes, filled, width, height)
+            left, bottom = stats_origin(canvas, xe, ye, axes, filled, width, height)
         else:
             left, bottom = 1.0 - canvas.GetRightMargin() - 0.01 - width, 1.0 - canvas.GetTopMargin() - height
         box = ROOT.TPaveStats(left, bottom, left + width, bottom + height, "brNDC")

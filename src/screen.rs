@@ -1,6 +1,7 @@
 use crate::browser::{entry_count, Browser, Scales, StatsBox, View};
+use crate::graph::graph_chart;
 use crate::heatmap::{map_axes, map_grid, palette_level, stats_corner, Palette};
-use crate::plot::{chart, one_axes, Axis};
+use crate::plot::{chart, Axis};
 use crate::ticks::{ruler, AxisStyle, Ruler};
 use crate::reader::Kind;
 use crate::viewport::Viewport;
@@ -217,7 +218,7 @@ impl Screen {
         row += 1;
         for (label, value) in stats.fields.iter().take(height - 2) {
             let label = if inner >= label.len() + value.len() + 1 { *label } else {
-                match *label { "Entries" => "N", "Std Dev" => "SD", "Std Dev x" => "SD x", "Std Dev y" => "SD y", other => other }
+                match *label { "Entries" | "Points" => "N", "Std Dev" => "SD", "Std Dev x" => "SD x", "Std Dev y" => "SD y", other => other }
             };
             let value = if value.len() + label.len() + 1 > inner { "..." } else { value };
             let pad = if inner >= label.len() + value.len() + 3 { " " } else { "" };
@@ -238,6 +239,38 @@ impl Screen {
             Palette::Basic => "\x1b[36m",
             Palette::Mono => "\x1b[1m",
         }
+    }
+
+    fn unsupported(&mut self, right: usize, width: usize, classname: &str) -> io::Result<()> {
+        queue!(self.out, SetAttribute(Attribute::Bold))?;
+        self.text(right, 4, width, classname)?;
+        queue!(self.out, SetAttribute(Attribute::Reset))?;
+        let message = "Display is not currently supported for this object.";
+        let mut row = 6;
+        if message.len() <= width {
+            self.text(right, row, width, message)?;
+        } else {
+            self.text(right, row, width, "Display is not currently")?;
+            row += 1;
+            self.text(right, row, width, "supported for this object.")?;
+        }
+        self.text(right, row + 2, width, "Request support on GitHub")?;
+        // The link target is fixed at build time. Never use file metadata in an OSC 8 sequence.
+        let repo = env!("CARGO_PKG_REPOSITORY");
+        let mut lines = vec![repo];
+        if repo.len() > width {
+            if let Some(slash) = repo.rfind('/') { lines = vec![&repo[..=slash], &repo[slash + 1..]]; }
+        }
+        let accent = self.key_accent();
+        let hyperlink = !self.viewport.clipped() && self.palette != Palette::Mono;
+        queue!(self.out, Print(accent), SetAttribute(Attribute::Underlined))?;
+        for (i, line) in lines.into_iter().enumerate() {
+            queue!(self.out, MoveTo(right as u16, (row + 3 + i) as u16))?;
+            if hyperlink { write!(self.out, "\x1b]8;;{repo}\x1b\\")?; }
+            queue!(self.out, Print(fit(line, width)))?;
+            if hyperlink { write!(self.out, "\x1b]8;;\x1b\\")?; }
+        }
+        queue!(self.out, SetAttribute(Attribute::Reset))
     }
 
     fn keys(&mut self, y: usize, width: usize, bindings: &[(&str, &str)]) -> io::Result<()> {
@@ -314,23 +347,12 @@ impl Screen {
         queue!(self.out, Clear(ClearType::All))?;
         if let Some(offset) = &mut app.file_info {
             let mut lines = wrap(filename, width - 2);
-            let names = match &app.view {
-                View::Plot(history) => {
-                    let h = history.last().unwrap();
-                    if let Ok((x, y)) = one_axes(h, app.scales) {
-                        for note in tick_notes(&[x, y], &h.styles) { lines.extend(wrap(&note, width - 2)); }
-                    }
-                    vec![('x', &h.x_label), ('y', &h.y_label)]
+            if let Some(info) = app.view.info(app.scales) {
+                if let Ok(axes) = info.axes {
+                    for note in tick_notes(&axes, info.styles) { lines.extend(wrap(&note, width - 2)); }
                 }
-                View::Map(h) => {
-                    if let Ok((x, y, z)) = map_axes(h, app.scales) {
-                        for note in tick_notes(&[x, y, z], &h.styles) { lines.extend(wrap(&note, width - 2)); }
-                    }
-                    vec![('x', &h.x_label), ('y', &h.y_label), ('z', &h.z_label)]
-                }
-                View::Message(_) => vec![],
-            };
-            for (letter, name) in names { lines.extend(wrap(&format!("{letter}  {name}"), width - 2)); }
+                for (letter, name) in "xyz".chars().zip(info.labels) { lines.extend(wrap(&format!("{letter}  {name}"), width - 2)); }
+            }
             *offset = (*offset).min(lines.len().saturating_sub(height - 4));
             self.text(1, 0, width - 2, &format!("ROOT file   |   Header version {version}"))?;
             for (i, line) in lines.iter().skip(*offset).take(height - 4).enumerate() { self.text(1, 2 + i, width - 2, line)?; }
@@ -345,7 +367,7 @@ impl Screen {
         queue!(self.out, SetAttribute(Attribute::Bold))?;
         let banner = if self.viewport.clipped() { "Shift+arrows pan" } else { crate::BANNER };
         self.text(1, 0, width - 2, banner)?;
-        if app.save_input.is_none() && app.rebin_input.is_none() && app.aspect_input.is_none() {
+        if app.save_input.is_none() && app.rebin_input.is_none() && app.aspect_input.is_none() && !matches!(app.view, View::Unsupported(_)) {
             let toggle = if app.show_stats { "[i] Hide stats" } else { "[i] Show stats" };
             let accent = self.key_accent();
             queue!(self.out, MoveTo((width - toggle.len() - 1) as u16, 0), Print(accent), Print(toggle), SetAttribute(Attribute::Reset),
@@ -381,6 +403,7 @@ impl Screen {
                 Kind::Container if row.expanded => '-',
                 Kind::Container => '+',
                 Kind::Histogram => '#',
+                Kind::Graph => '*',
                 Kind::Branch => '.',
                 Kind::Other => '?',
             };
@@ -409,7 +432,7 @@ impl Screen {
     fn draw_plot(&mut self, app: &Browser, right: usize, panel: usize, height: usize, per_row: Option<f64>) -> io::Result<()> {
         let key = PlotKey { revision: app.plot_revision, scales: app.scales, right, width: panel, height, per_row };
         if let Some(cache) = &self.plot_cache {
-            if !matches!(app.view, View::Message(_)) && cache.key == key {
+            if app.view.is_plot() && cache.key == key {
                 self.out.extend_from_slice(&cache.body);
                 if app.show_stats { self.out.extend_from_slice(&cache.statistics); }
                 return Ok(());
@@ -420,6 +443,7 @@ impl Screen {
         let stats_box = app.view.stats_box();
         let mut statistics = Vec::new();
         match &app.view {
+            View::Unsupported(classname) => self.unsupported(right, panel, classname)?,
             View::Message(message) => {
                 // Wrap messages and diagnostics in the space available next to the navigator.
                 let mut y = 4;
@@ -442,38 +466,62 @@ impl Screen {
                     self.text(right, y, panel, &line)?;
                 }
             }
-            View::Plot(history) => {
-                let hist = history.last().unwrap();
-                self.text(right, 3, panel, &hist.title)?;
-                match one_axes(hist, app.scales) {
-                    Ok((x, y)) => {
-                        let names = [format!("y  {}", hist.y_label), format!("x  {}", hist.x_label)];
-                        let mut titles = PlotTitles::new(&names, &tick_notes(&[x, y], &hist.styles).join("   "), panel, height);
-                        let area = titles.fit_chart(right..right + panel, per_row, (y, hist.styles[1]), None);
+            View::Plot(_) | View::Graph(_) => {
+                let info = app.view.info(app.scales).unwrap();
+                let mut visible = 0;
+                match info.axes {
+                    Ok(axes) => {
+                        let (x, y) = (axes[0], axes[1]);
+                        let names = [format!("y  {}", info.labels[1]), format!("x  {}", info.labels[0])];
+                        let mut titles = PlotTitles::new(&names, &tick_notes(&axes, info.styles).join("   "), panel, height);
+                        let area = titles.fit_chart(right..right + panel, per_row, (y, info.styles[1]), None);
                         let full_panel = right..right + panel;
                         let (right, panel) = (area.start, area.len());
                         let (top, rows) = (titles.top, titles.rows);
-                        let (lines, gutter) = chart(hist, panel, rows, x, y);
+                        let (lines, gutter, filled) = match &app.view {
+                            View::Plot(history) => {
+                                let (lines, gutter) = chart(history.last().unwrap(), panel, rows, x, y);
+                                (lines, gutter, None)
+                            }
+                            View::Graph(graph) => {
+                                let chart = graph_chart(graph, panel, rows, x, y);
+                                visible = chart.visible;
+                                (chart.lines, chart.gutter, Some(chart.filled))
+                            }
+                            _ => unreachable!(),
+                        };
                         self.draw_titles(&titles, full_panel, right + gutter - 1..right + panel)?;
                         for (i, line) in lines.iter().enumerate() { self.text(right, top + i, panel, line)?; }
                         if let Some(stats) = &stats_box {
-                            statistics = Self::statistics(stats, right + gutter..right + panel, top..top + rows, None)?;
+                            statistics = Self::statistics(stats, right + gutter..right + panel, top..top + rows, filled.as_deref())?;
                         }
                     }
                     Err(message) => self.text(right, 6, panel, message)?,
                 }
-                let count = hist.values.len();
-                let bins = if count == 1 { "1 bin".to_owned() } else { format!("{count} bins") };
-                let (counts, flows) = match hist.finite {
-                    Some(n) => {
-                        let tail = if hist.overflow == 0.0 { String::new() } else { format!("   Overflow {}", entry_count(hist.overflow)) };
-                        (format!("{bins}   Values {n}"), format!("Entries {}   Non-finite {}{tail}", entry_count(hist.entries), hist.skipped))
-                    }
-                    None => (format!("{bins}   Entries {}", entry_count(hist.entries)),
-                             format!("Underflow {}   Overflow {}", entry_count(hist.underflow), entry_count(hist.overflow))),
-                };
-                self.text(right, height - 4, panel, &counts)?;
-                self.text(right, height - 3, panel, &flows)?;
+                if let View::Graph(graph) = &app.view {
+                    self.text(right, 3, panel, &graph.title)?;
+                    let n = graph.x.len();
+                    let mut counts = if n == 1 { "1 point".to_owned() } else { format!("{n} points") };
+                    if n != visible { counts.push_str(&format!("   Visible {visible}")); }
+                    if graph.skipped > 0 { counts.push_str(&format!("   Non-finite {}", graph.skipped)); }
+                    self.text(right, height - 4, panel, &counts)?;
+                    self.text(right, height - 3, panel, &graph.classname)?;
+                } else if let View::Plot(history) = &app.view {
+                    let hist = history.last().unwrap();
+                    self.text(right, 3, panel, &hist.title)?;
+                    let count = hist.values.len();
+                    let bins = if count == 1 { "1 bin".to_owned() } else { format!("{count} bins") };
+                    let (counts, flows) = match hist.finite {
+                        Some(n) => {
+                            let tail = if hist.overflow == 0.0 { String::new() } else { format!("   Overflow {}", entry_count(hist.overflow)) };
+                            (format!("{bins}   Values {n}"), format!("Entries {}   Non-finite {}{tail}", entry_count(hist.entries), hist.skipped))
+                        }
+                        None => (format!("{bins}   Entries {}", entry_count(hist.entries)),
+                                 format!("Underflow {}   Overflow {}", entry_count(hist.underflow), entry_count(hist.overflow))),
+                    };
+                    self.text(right, height - 4, panel, &counts)?;
+                    self.text(right, height - 3, panel, &flows)?;
+                }
             }
             View::Map(map) => {
                 self.text(right, 3, panel, &format!("COLZ  {}", map.title))?;
@@ -510,7 +558,7 @@ impl Screen {
                 }
             }
         }
-        if !matches!(app.view, View::Message(_)) {
+        if app.view.is_plot() {
             let body = self.out[start..].to_vec();
             if app.show_stats { self.out.extend_from_slice(&statistics); }
             self.plot_cache = Some(CachedPlot { key, body, statistics });
@@ -519,10 +567,12 @@ impl Screen {
     }
 
     fn draw_controls(&mut self, app: &Browser, width: usize, height: usize) -> io::Result<()> {
-        if !matches!(app.view, View::Message(_)) {
+        if app.view.is_plot() {
             self.text(0, height - 2, width, &" ".repeat(width))?;
             let bindings: &[(&str, &str)] = if matches!(app.view, View::Plot(_)) {
                 &[("a", "aspect"), ("r", "rebin"), ("u", "undo"), ("U", "reset"), ("x/y", "log"), ("0", "linear"), ("s", "PNG")]
+            } else if matches!(app.view, View::Graph(_)) {
+                &[("a", "aspect"), ("x/y", "log"), ("0", "linear"), ("s", "PNG")]
             } else {
                 &[("a", "aspect"), ("x/y/z", "log"), ("0", "linear"), ("s", "PNG")]
             };
@@ -546,6 +596,8 @@ impl Screen {
             self.prompt(&format!("Rebin group size: {input}_"), !input.is_empty(), width, height)?;
             self.text(0, height - 2, width, &" ".repeat(width))?;
             self.keys(height - 2, width, &[("Enter", "apply"), ("Esc", "cancel")])?;
+        } else if app.notice.is_empty() && matches!(app.view, View::Unsupported(_)) {
+            self.keys(height - 1, width, &[("Arrows", "browse"), ("I", "info"), ("q", "quit")])?;
         } else if app.notice.is_empty() {
             let action = if app.enter_closes_group() { "close" } else { "open" };
             self.keys(height - 1, width, &[("Arrows", "browse"), ("Enter", action), ("I", "info"), ("q", "quit")])?;
