@@ -838,9 +838,10 @@ def check_single_canvas(folder):
 
     with viewer_session(folder, path) as terminal:
         keys, wait_for = terminal.keys, terminal.wait_for
-        wait_for("> + overlay;1", "Enter open", absent=("lower", "upper"))
+        closed = wait_for("> + overlay;1 [TCanvas] (2)", "o upper", "Enter open", absent=("[TGraph]",))
+        preview = plot_pane(closed, 104)
         keys("Enter")
-        preview = plot_pane(wait_for("> - overlay;1", "o upper", "Enter close"), 104)
+        assert plot_pane(wait_for("> - overlay;1", "* lower [TGraph]", "o upper", "Enter close"), 104) == preview
         assert "* lower" in preview and "o upper" in preview, preview
         # The two graphs have the same X values. A separate Y scale for each graph would put the markers on top of each other.
         points = {"*": [], "o": []}
@@ -858,7 +859,7 @@ def check_single_canvas(folder):
         keys("BSpace")
         assert plot_pane(wait_for("> - overlay;1", "o upper"), 104) == preview
         keys("Escape")
-        wait_for("> + overlay;1", "Enter open", absent=("lower", "upper"))
+        assert plot_pane(wait_for("> + overlay;1", "Enter open", "o upper", absent=("[TGraph]",)), 104) == preview
 
 
 def check_canvas(folder):
@@ -871,22 +872,46 @@ def check_canvas(folder):
     with viewer_session(folder, sample) as terminal:
         keys, wait_for = terminal.keys, terminal.wait_for
         wait_for("+ detector;1 [TCanvas]", "11 points")
-        keys("End", "Up", "Up")
-        wait_for("> + detector;1 [TCanvas]", "open this canvas", "Enter open", absent=("[TPad]",))
+        keys("End")
+        wait_for("> + unsupported;1")
+        # Cancel expansion during a slow preview and move on. The late reply must not open the previous canvas.
+        viewer = int((folder / "truecolor.pid").read_text())
+        reader, = map(int, Path(f"/proc/{viewer}/task/{viewer}/children").read_text().split())
+        os.kill(reader, signal.SIGSTOP)
+        try:
+            keys("Up")
+            wait_for("> + energy_overlay;1", "Reading ROOT data...", "Enter open")
+            keys("Enter")
+            wait_for("Reading ROOT data...", "Enter close")
+            keys("BSpace", "Up")
+            wait_for("> + detector;1", "Enter open")
+        finally:
+            os.kill(reader, signal.SIGCONT)
+        wait_for("> + detector;1 [TCanvas] (6)", "Canvas preview", "o profile", "Enter open", absent=("[TPad]", "# pions", "* Pions"))
         keys("Down")
-        wait_for("> + energy_overlay;1", "open this canvas", absent=("[TPad]", "Generated"))
+        wait_for("> + energy_overlay;1", "Canvas preview", "* Pions", "o Protons", "Enter open", absent=("[TPad]", "# pions", "o profile"))
         keys("Down")
-        wait_for("> + unsupported;1", absent=("[TPad]",))
+        wait_for("> + unsupported;1", absent=("[TPad]", "# pions", "Canvas preview"))
+        terminal.tmux("resize-window", "-x", "126", "-y", "36")
+        wait_for("-" * 42 + "+" + "-" * 83)
         keys("Up", "Enter")
-        overlay = plot_pane(wait_for("> - energy_overlay;1", "* Generated", "o Measured"), 104)
-        assert overlay.count("*") > 3 and overlay.count("o") > 3 and "%" in overlay, overlay
+        frame = wait_for("> - energy_overlay;1", "* Pions", "o Protons", "y  Counts per bin", "x  dE/dx [MeV/cm]", "% means a shared cell")
+        chart = plot_pane(frame, 126).split("y  Counts per bin\n")[1].split("x  dE/dx")[0]
+        # The pion peak must be higher and to the right of the proton peak.
+        pion = next((row, line.index("*")) for row, line in enumerate(chart.splitlines()) if "*" in line)
+        proton = next((row, line.index("o")) for row, line in enumerate(chart.splitlines()) if "o" in line)
+        assert pion[0] < proton[0] and pion[1] > proton[1] and "%" in chart, chart
         keys("BSpace")
-        wait_for("> + energy_overlay;1", absent=("* Generated", "o Measured"))
+        wait_for("> + energy_overlay;1 [TCanvas] (3)", "* Pions", "o Protons", "Enter open", absent=("# pions", "# protons"))
         terminal.tmux("resize-window", "-x", "150", "-y", "40")
-        keys("Up", "Enter")
+        wait_for("-" * 50 + "+" + "-" * 99)
+        keys("Up")
         labels = ("* response", "o profile", "* Channel A", "o Channel B")
+        closed = wait_for("> + detector;1 [TCanvas] (6)", "Enter open", *labels, absent=("[TPad]",))
+        preview = plot_pane(closed, 150)
+        keys("Enter")
         frame = wait_for("> - detector;1 [TCanvas] (6)", "+ spectrum [TPad]", "+ comparison [TPad]", "Enter close", *labels)
-        preview = plot_pane(frame, 150)
+        assert plot_pane(frame, 150) == preview
         assert all(label in preview for label in labels), preview
         assert re.search(r"spectrum.*correlation.*waveform", preview), preview
         assert re.search(r"voltage.*calibration.*comparison", preview), preview
@@ -899,9 +924,11 @@ def check_canvas(folder):
         terminal.tmux("resize-window", "-x", "150", "-y", "40")
         assert plot_pane(wait_for(*labels, absent=("Enlarge",)), 150) == preview
         keys("Enter")
-        wait_for("> + detector;1 [TCanvas] (6)", "Enter open", absent=("[TPad]", "o profile"))
-        keys("Down", "Up")
-        wait_for("> + detector;1 [TCanvas] (6)", "open this canvas", absent=("[TPad]",))
+        assert plot_pane(wait_for("> + detector;1 [TCanvas] (6)", "Enter open", *labels, absent=("[TPad]",)), 150) == preview
+        keys("Down")
+        wait_for("> + energy_overlay;1", "o Protons", absent=("[TPad]", "# pions"))
+        keys("Up")
+        wait_for("> + detector;1 [TCanvas] (6)", "Enter open", *labels, absent=("[TPad]",))
         keys("Right")
         assert plot_pane(wait_for("> - detector;1", "+ spectrum [TPad]", "Enter close", *labels), 150) == preview
         terminal.tmux("resize-window", "-x", "104", "-y", "28")
@@ -1059,6 +1086,7 @@ def check_nested_directories(folder):
             os.kill(reader, signal.SIGCONT)
         wait_for("> - empty;1", "0 objects", absent=("inner;1", "note;1", "extra;1"))
         terminal.tmux("resize-window", "-x", "50", "-y", "15")
+        wait_for("-" * 18 + "+" + "-" * 31, "> - empty;1 (0)", "Enter close")
         keys("End")
         wait_for("> + long_dir… (0)", "0 objects", "Enter open")
 

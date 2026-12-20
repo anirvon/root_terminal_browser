@@ -130,6 +130,12 @@ pub struct Scales {
     pub z: bool,
 }
 
+// A canvas read returns the drawing and its children together. Keep both while the closed row is selected.
+struct ClosedCanvas {
+    preview: Box<Canvas>,
+    children: Vec<Node>,
+}
+
 pub struct Browser {
     pub rows: Vec<Row>,
     pub selected: usize,
@@ -150,6 +156,7 @@ pub struct Browser {
     pub show_stats: bool,
     pub projection: Option<LiveProjection>,
     pub projection_input: Option<ProjectionInput>,
+    closed_canvas: Option<ClosedCanvas>,
     // Wait for an outstanding request before sending a new one.
     open_requested: bool,
 }
@@ -177,6 +184,7 @@ impl Browser {
             show_stats: false,
             projection: None,
             projection_input: None,
+            closed_canvas: None,
             open_requested: false,
         }
     }
@@ -186,6 +194,7 @@ impl Browser {
     }
 
     pub fn canvas(&self) -> Option<&Canvas> {
+        if let Some(canvas) = &self.closed_canvas { return Some(&canvas.preview); }
         self.rows.get(self.selected)?.canvas.as_deref()
     }
 
@@ -206,6 +215,14 @@ impl Browser {
         path
     }
 
+    fn expand(&mut self, index: usize, nodes: Vec<Node>, canvas: Option<Box<Canvas>>) {
+        let depth = self.rows[index].depth + 1;
+        if self.selected > index { self.selected += nodes.len(); }
+        self.rows[index].expanded = true;
+        self.rows[index].canvas = canvas;
+        self.rows.splice(index + 1..index + 1, Self::rows_at(nodes, depth));
+    }
+
     fn collapse(&mut self) {
         let index = self.selected;
         let depth = self.rows[index].depth;
@@ -216,9 +233,14 @@ impl Browser {
             Some(Work::List { index: i, .. } | Work::Save(i)) if *i > index => *i -= children.min(*i - index),
             _ => (),
         }
-        self.rows.drain(index + 1..index + 1 + children);
-        self.rows[index].expanded = false;
-        self.rows[index].canvas = None;
+        let row = &mut self.rows[index];
+        row.expanded = false;
+        let preview = row.canvas.take().filter(|_| row.node.classname == "TCanvas");
+        let removed = self.rows.drain(index + 1..index + 1 + children);
+        if let Some(preview) = preview {
+            let children = removed.filter(|child| child.depth == depth + 1).map(|child| child.node).collect();
+            self.closed_canvas = Some(ClosedCanvas { preview, children });
+        }
     }
 
     fn path(&self) -> Vec<Value> {
@@ -235,6 +257,7 @@ impl Browser {
     }
 
     pub fn select_current(&mut self, reader: &mut Reader) -> io::Result<()> {
+        self.closed_canvas = None;
         let Some(row) = self.rows.get(self.selected) else { return Ok(()) };
         self.open_requested = row.node.kind == Kind::Container && !row.node.opens_manually() && !row.expanded && !self.listing_selected();
         self.preview(reader)
@@ -260,16 +283,23 @@ impl Browser {
             self.pending = Some(Work::Discard);
         }
         self.heading = self.ancestors(self.selected).iter().map(|&i| self.rows[i].node.name.as_str()).collect::<Vec<_>>().join("/");
+        if self.open_requested && self.pending.is_none() {
+            if let Some(canvas) = self.closed_canvas.take() {
+                self.expand(self.selected, canvas.children, Some(canvas.preview));
+                self.open_requested = false;
+            }
+        }
         let row = &self.rows[self.selected];
         self.view = match row.node.kind {
             Kind::Container => {
-                if self.open_requested && self.pending.is_none() {
-                    self.open_requested = false;
+                let preview_canvas = row.node.classname == "TCanvas" && !row.expanded && self.closed_canvas.is_none();
+                if (preview_canvas || self.open_requested) && self.pending.is_none() {
                     let operation = if matches!(row.node.classname.as_str(), "TCanvas" | "TPad") { "canvas" } else { "list" };
                     reader.request(operation, &self.path())?;
-                    self.pending = Some(Work::List { index: self.selected, open: true });
+                    self.pending = Some(Work::List { index: self.selected, open: self.open_requested });
+                    self.open_requested = false;
                 }
-                if self.open_requested || self.listing_selected() { View::Message("Reading ROOT data...".into()) } else { row.group_view() }
+                if preview_canvas || self.open_requested || self.listing_selected() { View::Message("Reading ROOT data...".into()) } else { row.group_view() }
             }
             Kind::Other => View::Unsupported(row.node.classname.clone()),
             _ => {
@@ -448,13 +478,11 @@ impl Browser {
         };
         match reply {
             Reply::Listing { nodes, detail, canvas, .. } => {
-                let depth = self.rows[index].depth + 1;
                 if self.rows[index].node.opens_manually() { self.rows[index].node.object_count = Some(nodes.len()); }
                 if matches!(work, Work::List { open: true, .. }) {
-                    if self.selected > index { self.selected += nodes.len(); }
-                    self.rows[index].expanded = true;
-                    self.rows[index].canvas = canvas;
-                    self.rows.splice(index + 1..index + 1, Self::rows_at(nodes, depth));
+                    self.expand(index, nodes, canvas);
+                } else if index == self.selected && self.rows[index].node.classname == "TCanvas" {
+                    self.closed_canvas = canvas.map(|preview| ClosedCanvas { preview, children: nodes });
                 }
                 self.rows[index].detail = Some(detail);
                 self.view = self.rows[index].group_view();

@@ -71,7 +71,7 @@ class DemoTest(unittest.TestCase):
                                 pads = ["spectrum", "correlation", "waveform", "voltage", "calibration", "comparison"]
                                 self.assertEqual([child["name"] for child in reply["nodes"]], pads)
                             elif path == ["energy_overlay;1"]:
-                                self.assertEqual([child["name"] for child in reply["nodes"]], ["generated", "measured", "legend"])
+                                self.assertEqual([child["name"] for child in reply["nodes"]], ["pions", "protons", "legend"])
                         elif kind == "graph":
                             graph = reply["graph"]
                             self.assertGreater(len(graph["x"]), 1)
@@ -95,9 +95,20 @@ class DemoTest(unittest.TestCase):
             self.assertEqual(plots["detector;1", index, 0], plots[path], path)
         self.assertEqual(plots["detector;1", 4, 1], plots["profile;1",])
         self.assertEqual(plots["profile;1",]["graph"]["profile"]["entries"], 2048)
-        generated, measured = (plots["energy_overlay;1", i]["histogram"] for i in range(2))
-        self.assertEqual(generated["edges"], measured["edges"])
-        self.assertEqual(measured["values"], plots["spectra;1", "energy;1"]["histogram"]["values"])
-        self.assertNotEqual(generated["values"], measured["values"])
         for index in range(2):
             self.assertEqual(plots["detector;1", 5, 0, index], plots["graphs;1", "channels;1", index])
+
+        pions, protons = (plots["energy_overlay;1", i]["histogram"] for i in range(2))
+        self.assertEqual(pions["edges"], protons["edges"])
+        np.testing.assert_allclose(pions["edges"], np.linspace(0., 5., 51))
+        self.assertLess(np.argmax(protons["values"]), np.argmax(pions["values"]))
+        self.assertEqual(max(pions["values"]), 3 * max(protons["values"]))
+        separation = pions["stats"]["mean"] - protons["stats"]["mean"]
+        for hist in (pions, protons):
+            self.assertEqual(sum(hist["values"]), hist["entries"])
+            peak = np.argmax(hist["values"])
+            low, high = hist["edges"][peak:peak + 2]
+            self.assertAlmostEqual(hist["stats"]["mean"], (low + high) / 2, delta=(high - low) / 2)
+            # Rounding bin counts to integers can change the standard deviation slightly.
+            self.assertGreaterEqual(separation / hist["stats"]["std_dev"], 0.98)
+            self.assertLessEqual(separation / hist["stats"]["std_dev"], 2.02)

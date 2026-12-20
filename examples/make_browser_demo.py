@@ -94,23 +94,26 @@ def write_canvas(root):
     canvas.Close()
 
 
-def write_energy_overlay(root, energy):
+def write_energy_overlay(root):
     root.cd()
-    canvas = ROOT.TCanvas("energy_overlay", "Generated and measured energy", 1350, 825)
-    measured = root.Get("spectra/energy").Clone("measured")
-    generated = measured.Clone("generated")
-    generated.Reset()
-    for value in energy:
-        generated.Fill(value)
+    canvas = ROOT.TCanvas("energy_overlay", "Pion and proton dE/dx (example data)", 1350, 825)
+    pions = ROOT.TH1D("pions", "Pion energy loss;dE/dx [MeV/cm];Counts per bin", 50, 0., 5.)
+    protons = ROOT.TH1D("protons", "Proton energy loss;dE/dx [MeV/cm];Counts per bin", 50, 0., 5.)
+    sigma = 0.45  # MeV/cm
     legend = ROOT.TLegend(0.65, 0.72, 0.88, 0.86)
     legend.SetName("legend")
-    for hist, label, option in [(generated, "Generated", "HIST"), (measured, "Measured", "HIST SAME")]:
+    for hist, label, mean, peak, option in [(pions, "Pions", 2.95, 300, "HIST"), (protons, "Protons", 2.05, 100, "HIST SAME")]:
         hist.SetDirectory(0)
         hist.SetStats(False)
-        hist.SetTitle(f"{label} energy;Energy [GeV];Events per bin")
+        # Put the peaks at bin centers. Fill each count separately to keep ROOT's count errors and entry totals.
+        for index in range(1, hist.GetNbinsX() + 1):
+            x = hist.GetBinCenter(index)
+            count = round(peak * np.exp(-0.5 * ((x - mean) / sigma)**2))
+            for _ in range(count):
+                hist.Fill(x)
         hist.GetXaxis().CenterTitle()
         hist.GetXaxis().SetTitleOffset(1.3 * hist.GetXaxis().GetTitleOffset())
-        if hist == measured:
+        if hist == protons:
             hist.SetLineStyle(2)
         hist.Draw(option)
         legend.AddEntry(hist, label, "l")
@@ -192,7 +195,7 @@ def write_demo(root):
     root.cd()
     fill(ROOT.TProfile("profile", "Mean signal;Generated energy [GeV];Mean signal [mV]", 20, 1, 9), energy, signal)
     write_canvas(root)
-    write_energy_overlay(root, energy)
+    write_energy_overlay(root)
     root.mkdir("unsupported").cd()
     ROOT.TObjString("All data in this file are synthetic.").Write("note")
 

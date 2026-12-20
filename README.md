@@ -5,7 +5,7 @@ Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane t
 - The browser shows `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D` as bar charts. It shows the corresponding `TH2` classes as color maps. Press `p` for a [live projection](#project-a-band-of-a-2d-histogram).
 - Select a saved `TProfile` to see bin means and errors. On a 2D histogram, press `Shift+P` for a [live profile](#profiles).
 - The browser shows `TGraph`, `TGraphErrors`, and `TGraphAsymmErrors` as point plots. Open a `TMultiGraph` to select one graph at a time.
-- Open a saved [`TCanvas`](#saved-canvases-and-pads) to see its pads together. Select a pad or an individual plot for a larger view.
+- Select a saved [`TCanvas`](#saved-canvases-and-pads) to see its pads together. Press Enter to list its contents.
 - Open a `TTree`, `TNtuple`, or `TNtupleD` to select a numeric branch.
 
 See the [dependencies](#dependencies) and [build instructions](#build-and-run) to get started. The [release history](CHANGELOG.md) lists changes in each version. The [TODO list](TODO.md) shows the planned work.
@@ -77,8 +77,8 @@ The sample file contains synthetic detector data. The first plot shows a graph w
 | `maps` | Select `energy`. Press `z` to change the color scale, `p` for a projection, or `Shift+P` for a profile. |
 | `trees` | Open `Events` to compare scalars, arrays, and a `std::vector<double>`. Open `Timing` or `Energy` to see a tuple. |
 | `profile` | See the mean signal in each bin of generated energy. |
-| `detector` | Open the canvas to see six pads. Select `calibration` to see a graph and a profile on the same axes. |
-| `energy_overlay` | Compare the generated and measured energy histograms on one pad. |
+| `detector` | Select the canvas to see six pads. Press Enter and select `calibration` to see a graph and a profile on the same axes. |
+| `energy_overlay` | Compare the pion and proton dE/dx peaks on one pad. |
 | `unsupported` | Select the stored string to see the class name and project link. |
 
 You can also open `examples/axis-demo.root` to inspect the original energy histogram, response map, and event tree.
@@ -117,7 +117,7 @@ The default build can open both sample files. To create a new copy of the full s
 
 | Key | Action |
 | --- | --- |
-| Up, Down | Move the selection without opening directories or canvases. Select a histogram, profile, graph, or numeric branch to see its plot. |
+| Up, Down | Move the selection without expanding directories or canvases. Select a canvas, histogram, profile, graph, or numeric branch to see it in the right pane. |
 | Right | Open a closed directory or group. If it is open, move to its first child. |
 | Left, Backspace, Esc | In the navigator, close the selected group if it is open. Otherwise, move to its parent. |
 | Backspace, Esc | Close file information or return from a live projection or profile to the 2D histogram. In a prompt, Backspace deletes a character and Esc cancels the prompt. |
@@ -151,11 +151,13 @@ If the browser cannot display an object type, the right pane shows its class and
 
 ## Saved canvases and pads
 
-Canvases start closed. Select a `TCanvas` and press Enter or Right. The navigator shows the number of objects directly in the canvas. The right pane shows a preview. To close the canvas, select it and press Enter, Left, Backspace, or Esc.
+Select a `TCanvas` to see the preview and the number of objects directly in the canvas. The navigator keeps the canvas closed. Press Down to go to the next object or press Enter or Right to list the contents.
 
-Open `detector` in [the sample file](examples/browser-demo.root). The preview uses the saved positions of the six pads. Select a `TPad` to see its contents together in the right pane. A pad can contain other pads. Select an individual plot to use the plot controls and PNG export.
+Select `detector` in [the sample file](examples/browser-demo.root). The preview uses the saved positions of the six pads.
 
-![The detector canvas with six pads in three columns and two rows](docs/images/detector-overview.png)
+![The six detector pads in the preview with the canvas closed in the navigator](docs/images/detector-overview.png)
+
+Press Enter and select a `TPad` to see its contents together in the right pane. A pad can contain other pads. Select an individual plot to use the plot controls and PNG export. To hide the list, select the canvas and press Enter, Left, Backspace, or Esc. The preview stays visible.
 
 | Pad | What to try |
 | --- | --- |
@@ -166,9 +168,11 @@ Open `detector` in [the sample file](examples/browser-demo.root). The preview us
 | `calibration` | Select `response` to see asymmetric error bars. Select `profile` to see the mean signal and its error. |
 | `comparison` | Open `channels` and select graph `A` or `B`. Select `legend` to see the message for an unsupported `TLegend`. |
 
-Open `energy_overlay` to see two histograms drawn directly on one canvas. The browser shows the top of each bar. The legend identifies the two histograms. A `%` means that two or more plots use the same terminal cell. The values can differ.
+Select `energy_overlay` to compare two synthetic Gaussian peaks. The proton peak on the left has 100 counts at 2.05 MeV/cm. The pion peak on the right has 300 counts at 2.95 MeV/cm. Both use a standard deviation of 0.45 MeV/cm, so the peaks are two standard deviations apart.
 
-![The generated and measured energy histograms on the same axes](docs/images/energy-overlay.png)
+The browser marks the top of each bar with `*` for pions and `o` for protons. A `%` means that both plots use the same terminal cell. The values can differ.
+
+![Counts per bin versus dE/dx for pions and protons on the same axes](docs/images/energy-overlay.png)
 
 The preview fits one set of axes to the data in each pad. It uses the saved log settings and the terminal plot symbols. Axis limits, colors, and line styles can differ from ROOT. The preview can show reference lines and use legend labels. You cannot open a line or a legend as a separate plot.
 
@@ -307,9 +311,9 @@ The reader sends histogram and graph metadata as JSON. Graph coordinates and err
 
 The terminal waits for keyboard input, mouse input, a reader reply, or a signal. The viewer sets `OPENBLAS_NUM_THREADS=1` for the reader if the variable is unset. Set this variable before starting the viewer to select a different thread count.
 
-The reader keeps one container, such as the current tree or directory, to reuse its metadata. When you open a saved canvas, the reader loads the canvas and keeps it in memory while you browse its pads. It disables the uproot object and array caches and collects unused objects after each request. Returning to a plot can require another read. For a numeric branch, the reader keeps finite values for the bin count while the chunks fit in a 64 MiB budget. If they exceed the budget, it releases the chunks and reads the baskets again.
+The reader keeps one container, such as the current tree or directory, to reuse its metadata. When you select a saved canvas, the reader loads the canvas and keeps it in memory while you browse its pads. It disables the uproot object and array caches and collects unused objects after each request. Returning to a plot can require another read. For a numeric branch, the reader keeps finite values for the bin count while the chunks fit in a 64 MiB budget. If they exceed the budget, it releases the chunks and reads the baskets again.
 
-The viewer keeps the preview data for each open canvas or pad until you close it. Each preview has a limit of 250,000 histogram cells and graph points in total, 512 objects, and 16 levels of nested pads. These limits do not apply when you select an individual plot.
+The viewer keeps the preview data for each open canvas or pad. It also keeps the preview of a closed canvas while you select that row. Each preview has a limit of 250,000 histogram cells and graph points in total, 512 objects, and 16 levels of nested pads. These limits do not apply when you select an individual plot.
 
 ### Repeat the measurements
 

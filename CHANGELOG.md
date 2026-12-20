@@ -1,5 +1,10 @@
 # Release history
 
+## 0.5.1
+
+- Select a saved `TCanvas` to see its preview and object count without expanding the navigator. Press Enter or Right to list its contents. The preview stays visible when you close the list.
+- In the [sample file](examples/browser-demo.root), select `energy_overlay` to compare the proton and pion dE/dx peaks. The proton peak is on the left. The pion peak on the right is three times as high.
+
 ## 0.5.0
 
 - Move past a saved `TCanvas` without opening it. Press Enter or Right to open it and see its object count.

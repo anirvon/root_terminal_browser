@@ -36,7 +36,7 @@ const BANNER: &str = concat!("ROOT browser v", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "Usage: root-browser FILE.root\n       root-browser --version\n\n\
     Browse ROOT directories, canvases, TTrees, graphs, and 1D and 2D histograms.\n\
     Use arrows to browse. Press Enter to open or close a group. Left, Backspace or Esc closes it or selects its parent.\n\
-    Open a TCanvas to preview its pads together. Select a plot to see its details.\n\
+    Select a TCanvas to preview its pads together. Press Enter or Right to list its contents.\n\
     Select a TProfile to see bin means and errors. On a 2D histogram, press p for a projection or P for a profile.\n\
     Press Backspace or Esc to return to the map. Press s to save a plot or q to quit.\n\
     In a small window, use Shift+arrows or drag the scrollbars to see the rest of the view.";
