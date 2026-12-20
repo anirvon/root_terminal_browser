@@ -67,7 +67,7 @@ python3 build.py
 ./target/release/root-browser examples/browser-demo.root
 ```
 
-The sample file contains synthetic detector data. The first plot shows a graph with asymmetric error bars. Press `i` to see its statistics. Use the arrow keys to select a group and its contents. Press `q` to quit.
+The sample file contains synthetic detector data. The first plot shows a graph with asymmetric error bars. Press `i` to see its statistics. Use Up and Down to select a directory. Press Enter to open it. Press `q` to quit.
 
 | Group | What to try |
 | --- | --- |
@@ -114,10 +114,10 @@ The default build can open both sample files. To create a new copy of the full s
 
 | Key | Action |
 | --- | --- |
-| Up, Down | Move the selection. Select a histogram, graph, or numeric branch to see its plot. |
-| Right | Move to the first child of an open group. Reopen a closed group. |
-| Left | Close an open item, or move to its parent. |
-| Enter | Close or reopen the selected group. Retry the selected plot after a read error. |
+| Up, Down | Move the selection without opening directories. Select a histogram, graph, or numeric branch to see its plot. |
+| Right | Open a closed directory or group. If it is open, move to its first child. |
+| Left, Backspace | Close an open directory or group. Otherwise, move to the parent. In a text prompt, Backspace deletes a character. |
+| Enter | Open or close the selected directory or group. Retry the selected plot after a read error. |
 | r | Rebin the displayed 1D histogram. Type the number of adjacent bins per group and press Enter. Press Esc to cancel. |
 | u, U | Press lowercase u to undo one rebin. Press uppercase U to restore the original bins. |
 | x, y, z | Toggle the selected axis between linear and base-10 log scales. On a 2D histogram, z controls the color scale. Graphs and 1D histograms use x and y. |
@@ -133,7 +133,11 @@ The default build can open both sample files. To create a new copy of the full s
 
 Use your terminal's usual font zoom shortcut. If fewer than 50 columns or 15 rows fit, scrollbars appear along the edges that need them. A block in reverse video marks your position on each track. Up and Down follow the selected row and keep your horizontal position, so you can browse successive plots. To inspect another part of the plot, hold Shift and press an arrow key, drag a scrollbar, or click its track to move one page. If both bars are visible, the mouse wheel scrolls vertically over the plot and horizontally over the bottom bar. A terminal PNG includes the full plot.
 
-The navigator opens a group when you select it. This includes directories, trees, split branches, canvases, pads, and multigraphs. If the first row is a group, it opens when you open the file. The selection stays on the group. Press Down to select the first child. If you close the group, it stays closed until you reopen it or select it again. You can use Left and Enter while a group loads. The browser applies your last choice when the listing arrives.
+Directories start closed. The number in parentheses is the number of objects directly in the directory. For example, `+ spectra;1 [TDirectory] (5)` contains five objects. Each subdirectory counts as one object. Each saved cycle has its own row. If the browser cannot read the count, it omits the number.
+
+Press Enter to open a directory. Press Down to select its first object. To close the directory from a plot, press Backspace once to select the directory and again to close it. The directory stays closed when you move past it again.
+
+Trees, split branches, canvases, pads, and multigraphs still open when you select them. You can use Left, Backspace, and Enter while a group loads. The browser applies your last choice when the listing arrives.
 
 The navigator uses up to two rows for the absolute file path. Press `I` to read the full path. The navigator also shows the ROOT version recorded in the header and each stored key with its cycle number, such as `energy;1`. A `+` marks a closed group. A `-` marks an open group. A `#` marks a histogram. A `*` marks a graph. A period marks a branch. A `?` marks an unsupported object type. The `>` marker and reverse video identify the selected row. Each footer shortcut shows a bold key followed by its action. A vertical bar separates shortcuts. Color terminals also show the keys in blue or cyan.
 

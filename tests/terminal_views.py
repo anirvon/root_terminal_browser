@@ -414,12 +414,20 @@ def check_controls(terminal, folder, path):
     keys("0")
     wait_for("COLZ  negative", "6x4 bins", absent=("Log Z needs",))
     keys("Down")
-    wait_for("> - spectra;1", "1 object", "# energy;1")
+    wait_for("> + spectra;1 [TDirectory] (1)", "1 object", "Enter open", absent=("# energy;1",))
+    keys("Down")
+    wait_for("COLZ  partial", absent=("# energy;1",))
+    keys("Up")
+    wait_for("> + spectra;1", "Enter open", absent=("# energy;1",))
+    keys("Enter")
+    wait_for("> - spectra;1 [TDirectory] (1)", "1 object", "# energy;1", "Enter close")
     keys("Enter")
     wait_for("> + spectra;1", absent=("# energy;1",))
     keys("Up")
     wait_for("COLZ  negative")
     keys("Down")
+    wait_for("> + spectra;1", "Enter open", absent=("# energy;1",))
+    keys("Right")
     wait_for("> - spectra;1", "# energy;1")
     keys("Right")
     wait_for("spectra;1/energy;1", "2 bins   Entries 7")
@@ -588,13 +596,12 @@ def check_startup_directory(folder):
     sample = folder / "axis-demo.root"
     shutil.copyfile(PROJECT / "examples/axis-demo.root", sample)
     with viewer_session(folder, sample) as terminal:
+        terminal.wait_for("> + spectra;1 [TDirectory] (2)", "2 objects", "Press Enter or Right", "Enter open", absent=("# energy;1",))
         terminal.tmux("resize-window", "-x", "80", "-y", "24")
-        frame = terminal.wait_for("--------------------------+", "> - spectra;1", "2 objects", "# energy;1")
+        frame = terminal.wait_for("--------------------------+", "> + spectra;1 (2)", "2 objects", absent=("# energy;1",))
         if len(str(folder)) + 1 <= 24 < len(str(sample)):
             lines = frame.splitlines()
             assert lines[3][:26].strip() == str(folder) + "/" and lines[4][:26].strip() == sample.name, frame
-        terminal.keys("Left")
-        terminal.wait_for("> + spectra;1", absent=("# energy;1",))
         terminal.keys("I")
         terminal.wait_for("Header version")
         terminal.keys("Escape")
@@ -612,7 +619,7 @@ def check_startup_directory(folder):
                 terminal.keys("Enter")
                 terminal.wait_for("Reading ROOT data...", "Enter close")
                 if not finish_open:
-                    terminal.keys("Enter")
+                    terminal.keys("BSpace")
                     terminal.wait_for("Reading ROOT data...", "Enter open")
             finally:
                 os.kill(reader, signal.SIGCONT)
@@ -622,6 +629,64 @@ def check_startup_directory(folder):
                 terminal.wait_for("> + spectra;1", "Enter open", absent=("Reading ROOT data...", "# energy;1"))
         terminal.keys("Down")
         terminal.wait_for("40 bins")
+        terminal.keys("r", "3", "2", "BSpace")
+        terminal.wait_for("Rebin group size: 3_")
+        terminal.keys("Escape")
+        terminal.wait_for("40 bins", absent=("Rebin group size",))
+        terminal.keys("BSpace")
+        terminal.wait_for("> - spectra;1", "Backspace", "Enter close")
+        terminal.keys("BSpace")
+        terminal.wait_for("> + spectra;1 (2)", "Enter open", absent=("# energy;1",))
+
+
+def check_nested_directories(folder):
+    import uproot
+
+    sample = folder / "nested.root"
+    with uproot.recreate(sample) as root:
+        root.mkdir("outer/inner")
+        root["outer/inner/note"] = "First cycle"
+        root["outer/inner/note"] = "Second cycle"
+        root["outer/inner/other"] = "Other object"
+        root["outer/extra"] = "Sibling"
+        root.mkdir("empty")
+        root.mkdir("long_directory_name")
+    with viewer_session(folder, sample) as terminal:
+        keys, wait_for = terminal.keys, terminal.wait_for
+        wait_for("> + outer;1 [TDirectory] (2)", "+ empty;1 [TDirectory] (0)", "2 objects", absent=("inner;1",))
+        keys("Enter")
+        wait_for("> - outer;1", "+ inner;1 [TDirectory] (3)", "? extra;1", absent=("note;1",))
+        keys("Down")
+        wait_for(">   + inner;1", "3 objects", "Enter open", absent=("note;1",))
+        keys("Down")
+        wait_for(">   ? extra;1", absent=("note;1",))
+        keys("Up", "Enter")
+        wait_for(">   - inner;1", "? note;1", "? note;2", "? other;1", "Enter close")
+        keys("Left")
+        wait_for(">   + inner;1", "3 objects", absent=("note;1", "note;2", "other;1"))
+        keys("Left", "Enter")
+        wait_for("> + outer;1", "2 objects", absent=("inner;1", "extra;1"))
+        keys("Down")
+        wait_for("> + empty;1", "0 objects", "Enter open")
+        keys("Enter")
+        wait_for("> - empty;1", "0 objects", "Enter close")
+        keys("BSpace", "Up", "Enter")
+        wait_for("> - outer;1", "+ inner;1", "Enter close")
+        # Close the parent before the reader can return the inner directory. Its old rows must stay hidden.
+        viewer = int((folder / "truecolor.pid").read_text())
+        reader, = map(int, Path(f"/proc/{viewer}/task/{viewer}/children").read_text().split())
+        os.kill(reader, signal.SIGSTOP)
+        try:
+            keys("Down", "Enter")
+            wait_for(">   + inner;1", "Reading ROOT data...", "Enter close")
+            keys("BSpace", "BSpace", "BSpace", "Down", "Enter")
+            wait_for("> + empty;1", "Enter close", absent=("inner;1",))
+        finally:
+            os.kill(reader, signal.SIGCONT)
+        wait_for("> - empty;1", "0 objects", absent=("inner;1", "note;1", "extra;1"))
+        terminal.tmux("resize-window", "-x", "50", "-y", "15")
+        keys("End")
+        wait_for("> + long_dir… (0)", "0 objects", "Enter open")
 
 
 if __name__ == "__main__":
@@ -640,3 +705,4 @@ if __name__ == "__main__":
             check_unsupported(folder)
             check_canvas(folder)
             check_startup_directory(folder)
+            check_nested_directories(folder)

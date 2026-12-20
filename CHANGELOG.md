@@ -1,5 +1,10 @@
 # Release history
 
+## 0.3.1
+
+- Move past ROOT directories without opening them. Press Enter to open or close a directory. Right opens it. Left or Backspace closes it.
+- See how many objects a directory contains before you open it. The count includes each subdirectory once.
+
 ## 0.3.0
 
 - Open saved `TCanvas` objects and nested `TPad` objects without PyROOT. Select a histogram or graph to view it or save it as a PNG.

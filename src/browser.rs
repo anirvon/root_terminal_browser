@@ -14,6 +14,22 @@ pub struct Row {
     detail: Option<String>,
 }
 
+impl Row {
+    fn group_view(&self) -> View {
+        if self.node.is_directory() {
+            let summary = match self.node.object_count {
+                Some(1) => "1 object".into(),
+                Some(n) => format!("{n} objects"),
+                None => self.node.classname.clone(),
+            };
+            let hint = if self.expanded { "Press Enter, Left or Backspace to close this directory." }
+                       else { "Press Enter or Right to open this directory." };
+            return View::Message(format!("{summary}. {hint}"));
+        }
+        View::Message(self.detail.as_ref().unwrap_or(&self.node.classname).clone())
+    }
+}
+
 pub enum View {
     Message(String),
     Unsupported(String),
@@ -97,9 +113,10 @@ impl View {
 
 #[derive(Clone, Copy)]
 pub enum Work {
-    List(usize),
-    Preview(Option<usize>),
+    List { index: usize, open: bool },
+    Preview(usize),
     Save(usize),
+    Discard,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -127,8 +144,8 @@ pub struct Browser {
     pub page_rows: usize,
     pub file_info: Option<usize>,
     pub show_stats: bool,
-    // Apply the selection's requested state after any outstanding read has completed.
-    container_open: Option<bool>,
+    // Wait for an outstanding request before sending a new one.
+    open_requested: bool,
 }
 
 impl Browser {
@@ -152,7 +169,7 @@ impl Browser {
             page_rows: 1,
             file_info: None,
             show_stats: false,
-            container_open: Some(true),
+            open_requested: false,
         }
     }
 
@@ -181,6 +198,12 @@ impl Browser {
         let index = self.selected;
         let depth = self.rows[index].depth;
         let children = self.rows[index + 1..].iter().take_while(|row| row.depth > depth).count();
+        // A read can finish after the user closes a parent. Never insert its children under another row.
+        match &mut self.pending {
+            Some(Work::List { index: i, .. }) if *i > index && *i <= index + children => self.pending = Some(Work::Discard),
+            Some(Work::List { index: i, .. } | Work::Save(i)) if *i > index => *i -= children.min(*i - index),
+            _ => (),
+        }
         self.rows.drain(index + 1..index + 1 + children);
         self.rows[index].expanded = false;
     }
@@ -189,45 +212,56 @@ impl Browser {
         self.ancestors(self.selected).iter().map(|&i| self.rows[i].node.key.clone()).collect()
     }
 
-    fn listing_selected(&self) -> bool { matches!(self.pending, Some(Work::List(i)) if i == self.selected) }
+    fn listing_selected(&self) -> bool { matches!(self.pending, Some(Work::List { index, .. }) if index == self.selected) }
 
     pub fn enter_closes_group(&self) -> bool {
-        self.rows.get(self.selected).is_some_and(|row| row.node.kind == Kind::Container
-            && self.container_open.unwrap_or(row.expanded || self.listing_selected()))
+        if let Some(Work::List { index, open }) = self.pending {
+            if index == self.selected { return open; }
+        }
+        self.open_requested || self.rows.get(self.selected).is_some_and(|row| row.expanded)
     }
 
-    pub fn preview(&mut self, reader: &mut Reader) -> io::Result<()> {
+    pub fn select_current(&mut self, reader: &mut Reader) -> io::Result<()> {
+        let Some(row) = self.rows.get(self.selected) else { return Ok(()) };
+        self.open_requested = row.node.kind == Kind::Container && !row.node.is_directory() && !row.expanded && !self.listing_selected();
+        self.preview(reader)
+    }
+
+    fn set_group_open(&mut self, open: bool, reader: &mut Reader) -> io::Result<()> {
+        if let Some(Work::List { index, open: requested }) = &mut self.pending {
+            if *index == self.selected {
+                *requested = open;
+                return Ok(());
+            }
+        }
+        self.open_requested = open;
+        if !open && self.rows[self.selected].expanded { self.collapse(); }
+        self.preview(reader)
+    }
+
+    fn preview(&mut self, reader: &mut Reader) -> io::Result<()> {
         if self.rows.is_empty() { return Ok(()); }
-        if let Some(Work::Preview(Some(index))) = self.pending {
+        if let Some(Work::Preview(index)) = self.pending {
             if index == self.selected { return Ok(()); }
             if self.rows[index].node.kind == Kind::Branch { reader.request("cancel", &[])?; }
-            self.pending = Some(Work::Preview(None));
+            self.pending = Some(Work::Discard);
         }
         self.heading = self.ancestors(self.selected).iter().map(|&i| self.rows[i].node.name.as_str()).collect::<Vec<_>>().join("/");
         let row = &self.rows[self.selected];
-        if row.node.kind != Kind::Container { self.container_open = None; }
         self.view = match row.node.kind {
             Kind::Container => {
-                if self.pending.is_none() {
-                    match self.container_open.take() {
-                        Some(true) if !row.expanded => {
-                            reader.request("list", &self.path())?;
-                            self.pending = Some(Work::List(self.selected));
-                        }
-                        Some(false) if row.expanded => self.collapse(),
-                        _ => (),
-                    }
+                if self.open_requested && self.pending.is_none() {
+                    self.open_requested = false;
+                    reader.request("list", &self.path())?;
+                    self.pending = Some(Work::List { index: self.selected, open: true });
                 }
-                let row = &self.rows[self.selected];
-                let message = if self.listing_selected() { "Reading ROOT data..." }
-                              else { row.detail.as_deref().unwrap_or(&row.node.classname) };
-                View::Message(message.into())
+                if self.open_requested || self.listing_selected() { View::Message("Reading ROOT data...".into()) } else { row.group_view() }
             }
             Kind::Other => View::Unsupported(row.node.classname.clone()),
             _ => {
                 if self.pending.is_none() {
                     reader.request("plot", &self.path())?;
-                    self.pending = Some(Work::Preview(Some(self.selected)));
+                    self.pending = Some(Work::Preview(self.selected));
                 }
                 View::Message("Reading ROOT data...".into())
             }
@@ -360,52 +394,49 @@ impl Browser {
             KeyCode::PageDown => self.selected = (self.selected + page).min(last),
             KeyCode::Home => self.selected = 0,
             KeyCode::End => self.selected = last,
-            KeyCode::Left if self.rows[self.selected].expanded || self.container_open == Some(true) || self.listing_selected() => {
-                self.container_open = Some(false);
-                self.preview(reader)?;
-            }
-            KeyCode::Left => {
+            KeyCode::Left | KeyCode::Backspace if self.enter_closes_group() => self.set_group_open(false, reader)?,
+            KeyCode::Left | KeyCode::Backspace => {
                 let mut path = self.ancestors(self.selected);
                 path.pop();
                 if let Some(parent) = path.last() {
                     self.selected = *parent;
                 }
             }
-            KeyCode::Right if self.rows[self.selected].expanded && self.enter_closes_group() => {
+            KeyCode::Right if self.rows[self.selected].expanded => {
                 if self.rows.get(self.selected + 1).is_some_and(|r| r.depth > self.rows[self.selected].depth) {
                     self.selected += 1;
                 }
             }
             KeyCode::Enter | KeyCode::Right => {
                 if self.rows[self.selected].node.kind == Kind::Container {
-                    self.container_open = Some(key == KeyCode::Right || !self.enter_closes_group());
-                    self.preview(reader)?;
+                    self.set_group_open(key == KeyCode::Right || !self.enter_closes_group(), reader)?;
                 } else if self.pending.is_none() && matches!(self.view, View::Message(_)) {
                     self.preview(reader)?;
                 }
             }
             _ => (),
         }
-        if self.selected != before { self.container_open = Some(true); self.preview(reader)?; }
+        if self.selected != before { self.select_current(reader)?; }
         Ok(())
     }
 
     pub fn receive(&mut self, reply: Reply, reader: &mut Reader) -> io::Result<()> {
         let Some(work) = self.pending.take() else { return Ok(()) };
         let index = match work {
-            Work::Preview(None) => return self.preview(reader),
-            Work::List(i) | Work::Save(i) | Work::Preview(Some(i)) => i,
+            Work::Discard => return self.preview(reader),
+            Work::List { index, .. } | Work::Save(index) | Work::Preview(index) => index,
         };
         match reply {
             Reply::Listing { nodes, detail, .. } => {
                 let depth = self.rows[index].depth + 1;
-                if self.selected > index {
-                    self.selected += nodes.len();
+                if self.rows[index].node.is_directory() { self.rows[index].node.object_count = Some(nodes.len()); }
+                if matches!(work, Work::List { open: true, .. }) {
+                    if self.selected > index { self.selected += nodes.len(); }
+                    self.rows[index].expanded = true;
+                    self.rows.splice(index + 1..index + 1, Self::rows_at(nodes, depth));
                 }
-                self.rows[index].expanded = true;
-                self.rows[index].detail = Some(detail.clone());
-                self.rows.splice(index + 1..index + 1, Self::rows_at(nodes, depth));
-                self.view = View::Message(detail);
+                self.rows[index].detail = Some(detail);
+                self.view = self.rows[index].group_view();
             }
             Reply::Plot { histogram, .. } => {
                 self.plot_revision += 1;
@@ -430,7 +461,7 @@ impl Browser {
             Reply::Error { unsupported: true, .. } => self.view = View::Unsupported(self.rows[index].node.classname.clone()),
             Reply::Error { error, .. } => self.view = View::Message(error),
         }
-        if index != self.selected || self.container_open.is_some() || (matches!(work, Work::Save(_)) && !self.view.is_plot()) {
+        if index != self.selected || self.open_requested || (matches!(work, Work::Save(_)) && !self.view.is_plot()) {
             self.preview(reader)?;
         }
         Ok(())

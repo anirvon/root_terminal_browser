@@ -20,10 +20,35 @@ def load_reader():
     spec = importlib.util.spec_from_file_location("root_reader", Path(__file__).resolve().parents[1] / "src/root_reader.py")
     reader = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(reader)
-    reader.np, reader.ak = np, ak
+    reader.np, reader.ak, reader.uproot = np, ak, uproot
     return reader
 
+
 class ReaderTest(unittest.TestCase):
+    def test_directory_counts_include_only_direct_keys(self):
+        reader = load_reader()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "folders.root"
+            with uproot.recreate(path) as root:
+                root.mkdir("empty")
+                root["plots/nested/one"] = "first"
+                root["plots/nested/two"] = "second"
+                root["plots/data"] = "old"
+                root["plots/data"] = "new"
+                root["note"] = "description"
+            with unchanged_input(path), uproot.open(path, object_cache=None) as root:
+                empty, plots, note = reader.list_objects(root)["nodes"]
+                self.assertEqual(empty["object_count"], 0)
+                self.assertEqual(plots["object_count"], 3)
+                self.assertNotIn("object_count", note)
+                contents = reader.list_objects(root[plots["key"]])["nodes"]
+                self.assertEqual([node["name"] for node in contents], ["nested;1", "data;1", "data;2"])
+                self.assertEqual(contents[0]["object_count"], 2)
+                with patch.object(uproot.ReadOnlyDirectory, "__getitem__", side_effect=OSError("Unreadable directory")):
+                    unavailable = reader.list_objects(root)["nodes"]
+                self.assertEqual([node["name"] for node in unavailable], ["empty;1", "plots;1", "note;1"])
+                self.assertTrue(all("object_count" not in node for node in unavailable))
+
     def test_cached_and_streamed_branches_give_the_same_histogram(self):
         reader = load_reader()
         with tempfile.TemporaryDirectory() as folder:
@@ -97,6 +122,7 @@ class ReaderTest(unittest.TestCase):
                     self.assertRegex(header["root_version"], r"^\d+\.\d+/\d+")
                     nodes = header["nodes"]
                     self.assertEqual([n["name"] for n in nodes], ["plots;1", "T;1", "Empty;1", "map;1", "variants;1"])
+                    self.assertEqual([n.get("object_count") for n in nodes], [2, None, None, None, 8])
                     self.assertEqual((nodes[3]["classname"], nodes[3]["kind"]), ("TH2D", "histogram"))
                     variants = request("list", "variants;1")["nodes"]
                     self.assertEqual({n["classname"] for n in variants}, {f"TH{dim}{suffix}" for dim in (1, 2) for suffix in "CSIF"})

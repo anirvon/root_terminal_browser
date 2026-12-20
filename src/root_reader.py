@@ -15,7 +15,8 @@ HISTOGRAM_CLASSES = HISTOGRAM_1D | HISTOGRAM_2D
 GRAPH_CLASSES = {"TGraph", "TGraphErrors", "TGraphAsymmErrors"}
 GRAPH_ARRAYS = ("x", "y", "ex_low", "ex_high", "ey_low", "ey_high")
 DRAWING_GROUPS = {"TCanvas", "TPad", "TMultiGraph"}
-FILE_GROUPS = {"TDirectory", "TDirectoryFile", "TTree", "TNtuple", "TNtupleD"}
+DIRECTORY_CLASSES = {"TDirectory", "TDirectoryFile"}
+FILE_GROUPS = DIRECTORY_CLASSES | {"TTree", "TNtuple", "TNtupleD"}
 
 
 class UnsupportedObject(ValueError):
@@ -68,7 +69,15 @@ def list_objects(obj):
         nodes = []
         for key, classname in obj.classnames(recursive=False, cycle=True).items():
             kind = "container" if classname in FILE_GROUPS else object_kind(classname)
-            nodes.append(dict(key=key, name=key, kind=kind, classname=classname))
+            node = dict(key=key, name=key, kind=kind, classname=classname)
+            if classname in DIRECTORY_CLASSES:
+                try:
+                    # Read only the direct keys. len(directory) also counts keys in subdirectories.
+                    node["object_count"] = sum(1 for _ in obj[key].iterkeys(recursive=False, cycle=True))
+                except Exception:
+                    # Keep the parent usable. Report the read error when the user opens this directory.
+                    pass
+            nodes.append(node)
         noun = "object"
     elif obj.classname in DRAWING_GROUPS:
         nodes = drawing_nodes(obj)

@@ -409,9 +409,15 @@ impl Screen {
             };
             let indent = " ".repeat((2 * row.depth).min(split / 3));
             let mut label = format!("{cursor} {indent}{mark} {}", row.node.name);
-            if label.width() + row.node.classname.width() + 3 < split {
+            let count = row.node.object_count.map_or_else(String::new, |n| format!(" ({n})"));
+            // On narrow terminals keep the directory count visible before adding the optional class name.
+            if label.width() + row.node.classname.width() + 3 + count.len() < split {
                 label.push_str(&format!(" [{}]", row.node.classname));
+            } else if !count.is_empty() && label.width() + count.len() >= split && indent.len() + 5 + count.len() < split {
+                label = fit(&label, split - count.len() - 2);
+                label.push('…');
             }
+            if label.width() + count.len() < split { label.push_str(&count); }
             if selected {
                 queue!(self.out, SetAttribute(Attribute::Reverse))?;
             }

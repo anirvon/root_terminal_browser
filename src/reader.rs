@@ -26,6 +26,13 @@ pub struct Node {
     pub name: String,
     pub kind: Kind,
     pub classname: String,
+    pub object_count: Option<usize>,
+}
+
+impl Node {
+    pub fn is_directory(&self) -> bool {
+        self.kind == Kind::Container && matches!(self.classname.as_str(), "TDirectory" | "TDirectoryFile")
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
