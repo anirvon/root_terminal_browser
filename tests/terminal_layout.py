@@ -35,7 +35,7 @@ def resize(terminal, width, height):
         raise AssertionError(lines)
 
 
-def check_frame(frame, width, height, is_map):
+def check_frame(frame, width, height, is_map, bins=5):
     lines = frame.splitlines()
     split = max(18, min(width // 3, 50))
     assert len(lines) == height and all(0 <= wcswidth(line) <= width for line in lines), frame
@@ -43,15 +43,16 @@ def check_frame(frame, width, height, is_map):
     assert lines[1] == "-" * split + "+" + "-" * (width - split - 1), frame
     assert all("|" in line and wcswidth(line[:line.index("|")]) == split for line in lines[2:-2]), frame
     assert "Objects" in frame and any(line.startswith(">") for line in lines[2:-2]), frame
-    plot_keys = ["a aspect", "x/y/z log", "0 linear", "s PNG"] if is_map else ["a aspect", "r rebin", "u undo", "U reset", "x/y log", "0 linear", "s PNG"]
+    plot_keys = ["a aspect", "x/y/z log", "0 linear", "p project", "s PNG"] if is_map else [
+        "a aspect", "r rebin", "u undo", "U reset", "x/y log", "0 linear", "s PNG"]
     if not is_map and width < len("|".join(plot_keys)):
         plot_keys[0], plot_keys[-2] = "a ratio", "0 lin"
     assert [pair.strip() for pair in lines[-2].split("|")] == plot_keys, frame
-    assert [pair.strip() for pair in lines[-1].split("|")] == ["Arrows browse", "Enter open", "I info", "q quit"], frame
+    assert [pair.strip() for pair in lines[-1].split("|")] == ["Arrows browse", "I info", "q quit"], frame
     if is_map:
         assert "6x4 bins" in lines[-3], frame
     else:
-        assert "5 bins" in lines[-4] and "Underflow" in lines[-3], frame
+        assert f"{bins} bins" in lines[-4] and "Underflow" in lines[-3], frame
     x_title = next(i for i, line in enumerate(lines[2:-2], 2) if line[split + 1:].lstrip().startswith("x "))
     bottom = x_title - 2
     marks = re.search(r" (\+[+:.-]+)$", lines[bottom][split + 1:])
@@ -213,6 +214,9 @@ def check_font_zoom(terminal):
         terminal.keys("Up")
         terminal.wait_for("> # first")
 
+    # The selection moves before the reader replies. Reveal the bin count to verify that rebinning is available.
+    terminal.keys(*(["S-Right"] * 20 + ["S-Down"] * 15 + ["S-Up"]))
+    terminal.wait_for("5 bins")
     terminal.keys("r")
     terminal.wait_for("Rebin grou")
     terminal.keys("2")
@@ -258,6 +262,34 @@ def check_long_labels(folder):
         terminal.wait_for("Arrows browse")
 
 
+def check_sparse_histogram(folder):
+    import numpy as np
+    import uproot
+
+    path = folder / "peaks.root"
+    counts = np.zeros(13)
+    counts[-1] = 17
+    with uproot.recreate(path) as root:
+        root["peak"] = counts, np.arange(14.)
+    with viewer_session(folder, path) as terminal:
+        terminal.wait_for("13 bins", "Entries 17")
+        for width, height in [(104, 28), (50, 15)]:
+            resize(terminal, width, height)
+            off = terminal.wait_for("13 bins", "Show stats")
+            left, right, top, bottom = check_frame(off, width, height, False, bins=13)
+            lines = off.splitlines()
+            bars = [(x, y) for y in range(top, bottom) for x in range(left, right) if lines[y][x] == "#"]
+            expected = [x for x in range(left, right) if (x - left + 0.5) / (right - left) >= 12 / 13]
+            assert bars == [(x, y) for y in range(top, bottom) for x in expected], off
+            terminal.keys("i")
+            on = terminal.wait_for("Hide stats", "Entries 17")
+            lines = on.splitlines()
+            assert any(re.search(r"\|\s*Entries\s+17\s*\|", row[left:right]) for row in lines[top:bottom]), on
+            assert all(lines[y][x] == "#" for x, y in bars), on
+            terminal.keys("i")
+            terminal.wait_for("Show stats")
+
+
 def main():
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -276,6 +308,7 @@ def main():
                         check_settings(terminal, size, is_map)
             print(f"{mode} layout checks passed.", flush=True)
         check_long_labels(folder)
+        check_sparse_histogram(folder)
 
 
 if __name__ == "__main__":

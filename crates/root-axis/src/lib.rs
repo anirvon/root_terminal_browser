@@ -121,6 +121,21 @@ fn linear_ticks(axis: Axis, divisions: i32) -> Vec<Tick> {
     }).collect()
 }
 
+// Use the spacing between labels to keep neighboring tick values distinct, including after an axis offset.
+fn numeric_label(value: f64, spacing: f64) -> String {
+    if value == 0.0 || (spacing.is_finite() && value.abs() < spacing * 1e-9) { return "0".into(); }
+    let order = value.abs().log10().floor();
+    let decimals = (1.0 - spacing.log10().floor()).max(1.0 - order).max(0.0);
+    if decimals > 14.0 {
+        let precision = (order + decimals).clamp(3.0, 14.0) as usize;
+        return format!("{value:.precision$e}");
+    }
+    let decimals = decimals as usize;
+    let mut text = format!("{value:.decimals$}");
+    if decimals > 0 { text.truncate(text.trim_end_matches('0').trim_end_matches('.').len()); }
+    text
+}
+
 pub fn ticks(axis: Axis, style: AxisStyle) -> Vec<Tick> {
     if style.divisions == 0 { return vec![]; }
     if axis.low == axis.high { return vec![Tick { value: axis.low, level: 0, label: Some(tick(axis.low)) }]; }
@@ -129,14 +144,9 @@ pub fn ticks(axis: Axis, style: AxisStyle) -> Vec<Tick> {
         let unit = 10f64.powi(style.exponent(axis));
         let offset = axis.offset();
         let mut majors = result.iter().filter(|t| t.level == 0);
-        let step = majors.next().zip(majors.next()).map_or(1.0, |(a, b)| (b.value - a.value).abs() / unit);
-        let decimals = (1.0 - step.log10().floor()).clamp(0.0, 14.0) as usize;
+        let step = majors.next().zip(majors.next()).map_or(axis.high / unit - axis.low / unit, |(a, b)| (b.value - a.value).abs() / unit);
         for t in result.iter_mut().filter(|t| t.level == 0) {
-            let v = (t.value - offset) / unit;
-            let mut text = format!("{v:.decimals$}");
-            if text.contains('.') { text.truncate(text.trim_end_matches('0').trim_end_matches('.').len()); }
-            if text == "-0" { text = "0".into(); }
-            t.label = Some(text);
+            t.label = Some(numeric_label((t.value - offset) / unit, step));
         }
         return result;
     }
@@ -159,7 +169,7 @@ pub fn ticks(axis: Axis, style: AxisStyle) -> Vec<Tick> {
             let j = exponent - first + 1;
             let labeled = if multiple == 1 { short || j == 1 || j == count || j % (count / primary).max(1) == 0 } else { short || style.more_log };
             let label = labeled.then(|| {
-                if axis.offset() != 0.0 { tick(value - axis.offset()) }
+                if axis.offset() != 0.0 { numeric_label(value - axis.offset(), axis.high - axis.low) }
                 else if short && (-3..=4).contains(&exponent) { tick(value) }
                 else if style.plain_log {
                     match exponent {
@@ -179,7 +189,8 @@ pub fn ticks(axis: Axis, style: AxisStyle) -> Vec<Tick> {
     if short && result.len() < 2 {
         for value in [axis.low, axis.high] {
             if !result.iter().any(|t| t.value == value) {
-                result.push(Tick { value, level: 0, label: Some(tick(value - axis.offset())) });
+                let spacing = result.first().map_or(axis.high - axis.low, |t| (value - t.value).abs());
+                result.push(Tick { value, level: 0, label: Some(numeric_label(value - axis.offset(), spacing)) });
             }
         }
         result.sort_by(|a, b| a.value.total_cmp(&b.value));
@@ -190,6 +201,23 @@ pub fn ticks(axis: Axis, style: AxisStyle) -> Vec<Tick> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_and_offset_ticks_keep_their_scale() {
+        let style = AxisStyle::default();
+        let single = ticks(Axis { low: 0.012, high: 0.025, log: false }, AxisStyle { divisions: 2, ..style });
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].label.as_deref(), Some("0.02"));
+        let axis = Axis { low: 1e-12, high: 1.000001e-12, log: false };
+        assert_eq!(axis.offset(), axis.low);
+        let labels: Vec<f64> = ticks(axis, style).into_iter().filter_map(|t| t.label).map(|s| s.parse().unwrap()).collect();
+        assert!(labels.len() > 2 && labels.windows(2).all(|pair| pair[0] < pair[1]));
+        for (low, high) in [(0.0024, 0.0026), (0.00094, 0.00101), (1.99997, 2.35)] {
+            for t in ticks(Axis { low, high, log: true }, style) {
+                assert_eq!(t.label.unwrap().parse::<f64>().unwrap(), t.value);
+            }
+        }
+    }
 
     #[test]
     fn plain_log_decades_use_decimal_multiples() {

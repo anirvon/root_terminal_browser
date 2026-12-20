@@ -81,7 +81,7 @@ pub struct Graph {
     pub ey_high: Vec<f64>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct Heatmap {
     pub title: String,
     pub x_label: String,
@@ -93,6 +93,17 @@ pub struct Heatmap {
     pub y_edges: Vec<f64>,
     #[serde(default)]
     pub values: Vec<f64>,
+    // The binary projection data belongs to the viewer. A ROOT export of the map uses the regular cells only.
+    #[serde(skip)]
+    pub flows: Vec<f64>,
+    #[serde(skip)]
+    pub sumw2: Vec<f64>,
+    #[serde(default, skip_serializing)]
+    pub total_weight: Option<f64>,
+    #[serde(default, skip_serializing)]
+    pub total_weight_squared: Option<f64>,
+    #[serde(default, skip_serializing)]
+    pub is_float: bool,
     pub occupied_zeros: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zero_errors: Vec<f64>,
@@ -105,7 +116,7 @@ pub struct Heatmap {
 pub enum Reply {
     Listing { nodes: Vec<Node>, detail: String, root_version: Option<String> },
     Plot { histogram: Histogram, binary_lengths: Option<[usize; 3]> },
-    Map { heatmap: Heatmap, binary_values: Option<usize> },
+    Map { heatmap: Heatmap, binary_values: Option<usize>, projection_lengths: Option<[usize; 2]> },
     Graph { graph: Box<Graph>, binary_lengths: Option<[usize; 6]> },
     Saved { saved: String },
     Error { error: String, #[serde(default)] unsupported: bool },
@@ -143,15 +154,22 @@ fn read_reply(input: &mut impl BufRead) -> io::Result<Reply> {
         read_values(input, &mut histogram.edges, *edges)?;
         read_values(input, &mut histogram.values, *bins)?;
         read_values(input, &mut histogram.sumw2, *variances)?;
-    } else if let Reply::Map { heatmap, binary_values } = &mut reply {
+    } else if let Reply::Map { heatmap, binary_values, projection_lengths } = &mut reply {
         let nx = heatmap.x_edges.len().saturating_sub(1);
         let ny = heatmap.y_edges.len().saturating_sub(1);
         let count = binary_values.unwrap_or(heatmap.values.len());
         if count == 0 || nx.checked_mul(ny) != Some(count) || (binary_values.is_some() && !heatmap.values.is_empty()) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "2D histogram dimensions do not match the bin count."));
         }
+        let [flows, variances] = projection_lengths.unwrap_or([0, 0]);
+        if (projection_lengths.is_some() && binary_values.is_none()) || (flows != 0 && flows != 2 * (nx + ny))
+            || (variances != 0 && (nx + 2).checked_mul(ny + 2) != Some(variances)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "2D projection arrays do not match the bin count."));
+        }
         if binary_values.is_some() {
             read_values(input, &mut heatmap.values, count)?;
+            read_values(input, &mut heatmap.flows, flows)?;
+            read_values(input, &mut heatmap.sumw2, variances)?;
         }
     } else if let Reply::Graph { graph, binary_lengths } = &mut reply {
         let g = graph.as_mut();
@@ -233,7 +251,10 @@ impl Reader {
 
     pub fn request(&mut self, op: &str, path: &[Value]) -> io::Result<()> {
         let mut request = json!({ "op": op, "path": path });
-        if op == "plot" { request["format"] = "f64le-v2".into(); }
+        if op == "plot" {
+            request["format"] = "f64le-v2".into();
+            request["projection"] = true.into();
+        }
         self.send(&request)
     }
 
@@ -268,6 +289,31 @@ mod tests {
         assert!(matches!(read_reply(&mut input), Ok(Reply::Saved { .. })));
         header["binary_lengths"][4] = 0.into();
         assert_eq!(read_reply(&mut Cursor::new(header.to_string())).err().unwrap().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn reads_projection_data_and_checks_dimensions_before_allocating() {
+        let mut header = json!({"binary_values": 2, "projection_lengths": [6, 12], "heatmap": {
+            "x_edges": [0, 1, 3], "y_edges": [0, 2], "entries": 1, "total_weight": 1, "total_weight_squared": 2, "is_float": true,
+            "title": "", "x_label": "", "y_label": "", "z_label": "", "occupied_zeros": [], "stats": [null, null]
+        }});
+        let mut stream = format!("{header}\n").into_bytes();
+        let data: Vec<f64> = (0..20).map(f64::from).collect();
+        stream.extend(data.iter().flat_map(|v| v.to_le_bytes()));
+        stream.extend_from_slice(b"{\"saved\":\"map.png\"}\n");
+        let mut input = Cursor::new(stream);
+        let Reply::Map { heatmap, .. } = read_reply(&mut input).unwrap() else { panic!("Expected TH2F"); };
+        assert_eq!(heatmap.values, data[..2]);
+        assert_eq!(heatmap.flows, data[2..8]);
+        assert_eq!(heatmap.sumw2, data[8..]);
+        assert_eq!((heatmap.total_weight, heatmap.total_weight_squared, heatmap.is_float), (Some(1.), Some(2.), true));
+        let export = serde_json::to_value(heatmap).unwrap();
+        for key in ["flows", "sumw2", "total_weight", "total_weight_squared", "is_float"] { assert!(export.get(key).is_none()); }
+        assert!(matches!(read_reply(&mut input), Ok(Reply::Saved { .. })));
+        for lengths in [[5, 12], [6, 11]] {
+            header["projection_lengths"] = json!(lengths);
+            assert_eq!(read_reply(&mut Cursor::new(header.to_string())).err().unwrap().kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]

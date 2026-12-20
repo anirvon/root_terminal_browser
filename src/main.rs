@@ -1,6 +1,8 @@
 mod browser;
 mod graph;
 mod plot;
+mod projection;
+mod live;
 mod reader;
 mod rebin;
 mod heatmap;
@@ -33,7 +35,7 @@ const BANNER: &str = concat!("ROOT browser v", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "Usage: root-browser FILE.root\n       root-browser --version\n\n\
     Browse ROOT directories, canvases, TTrees, graphs, and 1D and 2D histograms.\n\
     Use arrows to browse. Press Enter to open or close a group. Left or Backspace closes it or selects its parent.\n\
-    Press s to save a plot or q to quit.\n\
+    On a 2D histogram, press p to project a band onto X or Y. Press s to save a plot or q to quit.\n\
     In a small window, use Shift+arrows or drag the scrollbars to see the rest of the view.";
 
 fn reader_stopped() -> io::Error {
@@ -158,6 +160,7 @@ fn browse(path: &Path) -> io::Result<()> {
                 redraw = true;
             }
             Event::Mouse(mouse) if screen.viewport.mouse(mouse) => screen.present()?,
+            Event::Mouse(mouse) if screen.projection_mouse(&mut app, mouse) => redraw = true,
             Event::Resize(width, height) if size != (width, height) => {
                 size = (width, height);
                 redraw = true;

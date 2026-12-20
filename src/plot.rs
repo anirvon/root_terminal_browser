@@ -61,6 +61,21 @@ mod tests {
     }
 
     #[test]
+    fn shared_bin_edges_do_not_spread_peaks_into_empty_columns() {
+        for (edges, log) in [([0., 1., 2., 3., 4.], false), ([1., 10., 100., 1000., 10000.], true)] {
+            let h = histogram(&edges, &[0., 7., 0., -3.]);
+            let x = Axis::edges(&edges, log).unwrap();
+            for width in 4..=160 {
+                let peaks = columns(&h, width, x);
+                for (i, &peak) in peaks.iter().enumerate() {
+                    let value = h.values[(2 * i + 1) * 2 / width];
+                    assert_eq!(peak, (value.min(0.), value.max(0.)), "width {width}, column {i}, log {log}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn variable_width_and_signed_bins_survive_column_collisions() {
         let hist = histogram(&[0., 1., 2., 8.], &[-2., 4., 1.]);
         assert_eq!(columns(&hist, 4, Axis::edges(&hist.edges, false).unwrap()), vec![(-2., 4.), (0., 1.), (0., 1.), (0., 1.)]);

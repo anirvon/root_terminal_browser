@@ -534,6 +534,130 @@ def check_graphs(folder):
         assert plot_pane(restored, 104) == plot_pane(original, 104)
 
 
+def check_projection_band(terminal):
+    import pyte
+
+    # There are more Y bins than rows and fewer X bins than columns. Only (10, 6) has data.
+    columns, rows = 126, 32
+    terminal.tmux("resize-window", "-x", str(columns), "-y", str(rows))
+    terminal.keys("Down")
+    terminal.wait_for("40x32 bins", "p project")
+    for axis, band, step, filled in (("X", "Y", "Up", 6), ("Y", "X", "Right", 10)):
+        for width in (1, 3):
+            thickness = set()
+            terminal.keys("p", axis.lower(), str(width), "Enter", "Home")
+            for first in range(1, filled + 2):
+                if first > 1:
+                    terminal.keys(step)
+                label = f"bin {first}" if width == 1 else f"bins {first}-{first + width - 1}"
+                frame = terminal.wait_for(f"Projection {axis}", f"{band} {label} ")
+                screen = pyte.Screen(columns, rows)
+                pyte.Stream(screen).feed(terminal.tmux("capture-pane", "-p", "-e").rstrip("\n").replace("\n", "\r\n"))
+                # The foreground color identifies the highlight even on blank cells.
+                strip = [(x, y, cell.data) for y, row in screen.buffer.items() for x, cell in row.items() if cell.fg == "081b26"]
+                thickness.add(len({y if axis == "X" else x for x, y, _ in strip}))
+                inside = first <= filled < first + width
+                assert strip and any(glyph != " " for _, _, glyph in strip) == inside, frame
+                assert any("#" in line[columns // 2:] for line in frame.splitlines()) == inside, frame
+            assert len(thickness) == 1, (axis, width, thickness)
+            terminal.keys("Escape")
+            terminal.wait_for("p project")
+
+
+def check_projections(folder):
+    import numpy as np
+    import uproot
+    from PIL import Image
+
+    path = folder / "projections.root"
+    # Equal axis lengths but different slice totals expose swapped axes.
+    counts = np.arange(1., 65.).reshape(8, 8)
+    with uproot.recreate(path) as root:
+        root["counts"] = (counts, np.arange(9.), np.arange(9.))
+        sparse = np.zeros((40, 32))
+        sparse[9, 5] = 7
+        root["sparse"] = (sparse, np.arange(41.), np.arange(33.))
+    with viewer_session(folder, path) as terminal:
+        keys, wait_for, tmux = terminal.keys, terminal.wait_for, terminal.tmux
+        original = wait_for("COLZ  counts", "8x8 bins", "p project")
+        keys("p")
+        wait_for("Projection axis")
+        keys("Escape")
+        assert wait_for("p project", absent=("Projection axis",)) == original
+        for width in ("0", "9"):
+            keys("p", "x")
+            wait_for("Y bins")
+            keys(width, "Enter")
+            wait_for("Use 1 to 8")
+            keys("Escape")
+            assert wait_for("p project", absent=("Use 1 to 8",)) == original
+
+        for axis, band, step, back, entries in (("X", "Y", "Up", "Down", counts[:, :2].sum()), ("Y", "X", "Right", "Left", counts[:2, :].sum())):
+            title = f"Projection {axis}"
+            keys("p", axis.lower(), "2", "Enter", "Home")
+            wait_for(title, f"{band} bins 1-2")
+            keys("i")
+            stats = wait_for("Mean", "Std Dev")
+            assert re.search(rf"Entries\s+{int(entries)}\b", stats), stats
+            keys("i", step)
+            wait_for(title, f"{band} bins 2-3", absent=("Std Dev",))
+            keys("End")
+            wait_for(title, f"{band} bin 8")
+            keys(back)
+            wait_for(title, f"{band} bins 7-8")
+
+            # SGR 35 reports mouse motion with no button held. Move from the final band to the middle of the map.
+            tmux("send-keys", "-l", "\x1b[<35;24;12M")
+            moved = wait_for(title, f"{band} bins ", absent=(f"{band} bins 7-8",))
+            selection = re.search(rf"{band} bins ([3-6])-([4-7])", moved)
+            assert selection and int(selection[2]) == int(selection[1]) + 1, moved
+            tmux("resize-window", "-x", "80", "-y", "24")
+            wait_for(title, selection[0])
+            keys(step)
+            wait_for(title, f"{band} bins {int(selection[1]) + 1}-{int(selection[2]) + 1}")
+            tmux("resize-window", "-x", "104", "-y", "28")
+            keys("Escape")
+            # A resized tmux pane can still show the previous frame until the viewer handles SIGWINCH.
+            wait_for(original.rstrip())
+
+        keys("p", "x", "Enter", "Home")
+        wait_for("Projection X", "Y bin 1")
+        keys("+", "Space", "y")
+        wait_for("Projection Y", "X bins 4-5", "follow mouse")
+        # Pausing mouse motion still permits deliberate clicks.
+        tmux("send-keys", "-l", "\x1b[<35;9;12M")
+        keys("Right")
+        wait_for("X bins 5-6")
+        tmux("send-keys", "-l", "\x1b[<0;9;12M\x1b[<0;9;12m")
+        wait_for("X bins 1-2")
+        keys("3", "Enter")
+        wait_for("X bins 1-3")
+        keys("2")
+        wait_for("Enter apply", "Esc cancel")
+        keys("Escape")
+        wait_for("Projection Y", "X bins 1-3", absent=("Esc cancel",))
+        keys("-", "s", "Enter")
+        wait_for("Saved ", "counts-projY-1-2-terminal.png")
+        with Image.open(folder / "counts-projY-1-2-terminal.png") as image:
+            description = image.info["Description"]
+            assert "X bins 1-2" in description and "Projection Y" in description and "COLZ  counts" in description
+        keys("s", "Tab", "Enter")
+        wait_for("Saved ", "counts-projY-1-2.png", timeout=90)
+        with Image.open(folder / "counts-projY-1-2.png") as image:
+            assert "Projection Y" in image.info["Title"] and "Entries 136" in image.info["Description"]
+        keys("Escape")
+        assert wait_for("p project", "8x8 bins", absent=("Projection X",)) == original
+        # All movement must stay on the saved map, including when logarithmic axes are active.
+        logged = terminal.set_scales("x", "y", "z")
+        keys("p", "y", "Enter", "End")
+        wait_for("Projection Y", "X bin 8")
+        tmux("send-keys", "-l", "\x1b[<35;24;12M")
+        wait_for("X bin 1", "Projection Y")
+        keys("Escape")
+        assert wait_for("p project", absent=("Projection Y",)) == logged
+        check_projection_band(terminal)
+
+
 def check_unsupported(folder):
     import uproot
 
@@ -555,11 +679,63 @@ def check_unsupported(folder):
             terminal.wait_for("Display is not currently", "supported for this object.", "https://github.com/anirvon/", "root_terminal_browser")
 
 
+def check_demo_ticks(axis, marks):
+    # Keep ROOT's default ticks. A bin can span several tick intervals, for example on a channel axis.
+    assert axis.member("fNdivisions") == 510
+    bins = axis.member("fNbins")
+    ticks = [cell for cell, mark in enumerate(marks) if mark in "+:"]
+    for edge in range(bins + 1):
+        position = edge * (len(marks) - 1) / bins
+        assert any(abs(cell - position) <= 0.5 for cell in ticks), (edge, position, marks)
+
+
+def check_demo_histograms(folder, sample):
+    import numpy as np
+    import uproot
+
+    # Use enough cells to resolve each bin. Compute the bin at each cell center with integer arithmetic.
+    width, height = 180, 63
+    with viewer_session(folder, sample) as terminal, uproot.open(sample) as source:
+        terminal.tmux("resize-window", "-x", str(width), "-y", str(height))
+        terminal.wait_for("11 points", "-" * 50 + "+" + "-" * (width - 51))
+        terminal.keys("Down", "Down")
+        for section in ("spectra", "maps"):
+            terminal.keys("Enter")
+            terminal.wait_for(f"> - {section};1", "5 objects", "# energy")
+            for name, hist in source[section].items():
+                terminal.keys("Down")
+                frame = terminal.wait_for(f"{section};1/{name}", "bins", "Entries ")
+                lines = plot_pane(frame, width).splitlines()
+                left, right, top, bottom = chart_bounds(frame, width)
+                cols, rows = right - left, bottom - top
+                actual = np.array([list(line.ljust(right)[left:right]) for line in lines[top:bottom]])
+                values = hist.values().astype(float)
+                assert cols >= values.shape[0]
+                check_demo_ticks(hist.axis(0), lines[bottom][left - 1:right])
+                x = (2 * np.arange(cols) + 1) * values.shape[0] // (2 * cols)
+                if values.ndim == 1:
+                    heights = np.floor(values[x] / values.max() * rows + 0.5)
+                    heights = np.maximum(heights, values[x] > 0)
+                    expected = np.where(np.arange(rows, 0, -1)[:, None] <= heights, "#", " ")
+                else:
+                    assert rows >= values.shape[1]
+                    check_demo_ticks(hist.axis(1), "".join(lines[j][left - 1] for j in range(bottom, top - 1, -1)))
+                    y = (2 * np.arange(rows)[::-1] + 1) * values.shape[1] // (2 * rows)
+                    contents = values[x[None, :], y[:, None]]
+                    levels = np.minimum(7, ((contents - values.min()) / (values.max() - values.min()) * 8 + 0.01).astype(int))
+                    expected = np.where(contents == 0, " ", np.array(list(".:-=+*#@"))[levels])
+                np.testing.assert_array_equal(actual, expected, err_msg=f"{hist.classname} {name}")
+            terminal.keys("Left", "Left")
+            terminal.wait_for(f"> + {section};1", "Enter open")
+            terminal.keys("Down")
+
+
 def check_canvas(folder):
     from PIL import Image
 
     sample = folder / "browser-demo.root"
     shutil.copyfile(PROJECT / "examples/browser-demo.root", sample)
+    check_demo_histograms(folder, sample)
     with viewer_session(folder, sample) as terminal:
         keys, wait_for = terminal.keys, terminal.wait_for
         wait_for("+ detector;1 [TCanvas]", "11 points")
@@ -573,7 +749,7 @@ def check_canvas(folder):
         keys("Down")
         wait_for("detector;1/correlation", "# energy [TH2D]", "? TLine")
         keys("Right")
-        linear = wait_for("detector;1/correlation/energy", "COLZ  Energy response", "40x32 bins")
+        linear = wait_for("detector;1/correlation/energy", "COLZ  Energy response", "40x40 bins")
         assert plot_pane(terminal.set_scales("z"), 104) != plot_pane(linear, 104)
         keys("Down")
         notice = wait_for("Display is not currently supported", "Request support on GitHub", absent=("s PNG",))
@@ -590,6 +766,29 @@ def check_canvas(folder):
         wait_for("Saved ", "energy.png", timeout=90)
         with Image.open(folder / "energy.png") as image:
             assert image.info["Title"] == "Energy spectrum"
+
+        # The branch has 350 values in the two bins moved to overflow. Do not clip this count on resize.
+        keys("Home", "Down", "Down", "Down", "Down", "Enter")
+        wait_for("> - trees;1", "Events;1")
+        keys("Right")
+        wait_for("6 branches", "n_hits")
+        keys("Right", "Down", "Down")
+        wait_for("Events;1/n_hits", "50 bins", "Values 2048")
+        keys("r", "4", "Enter")
+        for width in (50, 64, 65, 66, 104):
+            terminal.tmux("resize-window", "-x", str(width), "-y", "15")
+            split = max(18, width // 3)
+            frame = wait_for("-" * split + "+" + "-" * (width - split - 1), "12 bins", "Values 2048")
+            assert re.search(r"\b(?:OF|Overflow) 350$", frame.splitlines()[-3]), frame
+        # A long path must keep the name of the selected member in a narrow window.
+        terminal.tmux("resize-window", "-x", "104", "-y", "28")
+        keys("Down", "Down")
+        wait_for("position", "x_mm", "y_mm")
+        terminal.tmux("resize-window", "-x", "50", "-y", "15")
+        for key, name in (("Right", "x_mm"), ("Down", "y_mm")):
+            keys(key)
+            frame = wait_for(f"position/{name}", "Values 2048")
+            assert frame.splitlines()[2].endswith(f"position/{name}"), frame
 
 
 def check_startup_directory(folder):
@@ -702,6 +901,7 @@ if __name__ == "__main__":
                 print(f"{mode} passed")
             check_contour_boundaries(folder)
             check_graphs(folder)
+            check_projections(folder)
             check_unsupported(folder)
             check_canvas(folder)
             check_startup_directory(folder)

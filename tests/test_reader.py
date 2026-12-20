@@ -1,5 +1,6 @@
 import json
 import importlib.util
+import io
 from pathlib import Path
 import subprocess
 import sys
@@ -25,6 +26,45 @@ def load_reader():
 
 
 class ReaderTest(unittest.TestCase):
+    def test_heatmap_projection_arrays_and_flow_order(self):
+        cells = np.arange(20, dtype=np.float32).reshape(4, 5)
+        variances = np.square(cells.ravel(), dtype=np.float64)
+        cells[2, 2] = 0.  # A bin with cancelling weights still has a nonzero error.
+        x = to_TAxis("xaxis", "Energy", 3, 0, 9, np.array([0., 1., 4., 9.]))
+        y = to_TAxis("yaxis", "Time", 2, 1, 8, np.array([1., 2., 8.]))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "projection.root"
+            with uproot.recreate(path) as root:
+                root["weighted"] = to_TH2x("weighted", "Timing", cells.ravel(), 17, 45, 583, 0, 0, 0, 0, 0, variances, x, y)
+                root["plain"] = np.ones((3, 2)), np.arange(4.), np.arange(3.)
+            script = Path(__file__).resolve().parents[1] / "src/root_reader.py"
+            commands = [dict(op="plot", path=[key], format="f64le-v2", projection=True) for key in ("weighted;1", "plain;1")]
+            commands.append(dict(op="plot", path=["weighted;1"], format="f64le-v2"))
+            with unchanged_input(path):
+                data = "".join(json.dumps(cmd) + "\n" for cmd in commands).encode()
+                run = subprocess.run([sys.executable, script, path], input=data, stdout=subprocess.PIPE, check=True, timeout=30)
+            stream = io.BytesIO(run.stdout)
+            self.assertIn("nodes", json.loads(stream.readline()))
+            header = json.loads(stream.readline())
+            self.assertEqual(header["binary_values"], 6)
+            self.assertEqual(header["projection_lengths"], [10, 20])
+            heatmap = header["heatmap"]
+            self.assertTrue(heatmap["is_float"])
+            self.assertEqual((heatmap["total_weight"], heatmap["total_weight_squared"]), (45., 583.))
+            self.assertEqual((heatmap["occupied_zeros"], heatmap["zero_errors"]), ([4], [12.]))
+            self.assertNotIn("sumw2", heatmap)
+            self.assertNotIn("flows", heatmap)
+            for array in ([6, 7, 8, 11, 0, 13], [1, 2, 3, 16, 17, 18, 5, 10, 9, 14], variances):
+                self.assertEqual(stream.read(8 * len(array)), np.asarray(array, dtype="<f8").tobytes())
+            plain = json.loads(stream.readline())
+            self.assertEqual(plain["projection_lengths"], [0, 0])
+            self.assertFalse(plain["heatmap"]["is_float"])
+            self.assertEqual(stream.read(48), np.ones(6, dtype="<f8").tobytes())
+            legacy = json.loads(stream.readline())
+            self.assertNotIn("projection_lengths", legacy)
+            self.assertNotIn("total_weight", legacy["heatmap"])
+            self.assertEqual(stream.read(), cells[1:-1, 1:-1].astype("<f8").tobytes())
+
     def test_directory_counts_include_only_direct_keys(self):
         reader = load_reader()
         with tempfile.TemporaryDirectory() as folder:

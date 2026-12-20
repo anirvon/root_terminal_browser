@@ -35,20 +35,33 @@ def corner_bins(edges, axis, frame, origins, size, pixels):
     return [np.searchsorted(boundaries, (origin + offsets - frame[0]) / (frame[1] - frame[0]), side="right") for origin in origins]
 
 
-def stats_origin(canvas, x, y, axes, filled, width, height):
+def stats_origin(canvas, x, y, axes, bins, width, height):
     left, right = canvas.GetLeftMargin(), 1.0 - canvas.GetRightMargin()
     bottom, top = canvas.GetBottomMargin(), 1.0 - canvas.GetTopMargin()
     xs, ys = (left + 0.01, right - 0.01 - width), (bottom, top - height)
     corners = [(1, 1), (0, 1), (0, 0), (1, 0)]
-    if filled is None:
+    if bins is None:
         # Count graph points under each candidate box.
         px = left + (right - left) * positions(x, axes[0])
         py = bottom + (top - bottom) * positions(y, axes[1])
         scores = [np.count_nonzero((px >= xs[i]) & (px <= xs[i] + width) & (py >= ys[j]) & (py <= ys[j] + height)) for i, j in corners]
+    elif bins.ndim == 1:
+        # Measure the bar area under each box. A peak can be narrower than one pixel.
+        px = left + (right - left) * positions(x, axes[0])
+        axis = axes[1]
+        baseline = bottom + (top - bottom) * positions(max(0., axis["low"]), axis)
+        py = bottom + (top - bottom) * positions(np.maximum(bins, axis["low"]), axis)
+
+        def overlap(start, end, origins, size):
+            return [np.maximum(0., np.minimum(end, origin + size) - np.maximum(start, origin)) for origin in origins]
+
+        dx = overlap(px[:-1], px[1:], xs, width)
+        dy = overlap(np.minimum(py, baseline), np.maximum(py, baseline), ys, height)
+        scores = [dx[i] @ dy[j] for i, j in corners]
     else:
         xbins = corner_bins(x, axes[0], (left, right), xs, width, canvas.GetWw())
         ybins = corner_bins(y, axes[1], (bottom, top), ys, height, canvas.GetWh())
-        scores = [np.count_nonzero(filled[np.ix_(ybins[j], xbins[i])]) for i, j in corners]
+        scores = [np.count_nonzero(bins[np.ix_(ybins[j], xbins[i])]) for i, j in corners]
     i, j = corners[int(np.argmin(scores))]
     return xs[i], ys[j]
 
@@ -178,7 +191,9 @@ def draw(request):
                 filled |= errors2[1:-1, 1:-1] > 0
             left, bottom = stats_origin(canvas, xe, ye, axes, filled, width, height)
         else:
-            left, bottom = 1.0 - canvas.GetRightMargin() - 0.01 - width, 1.0 - canvas.GetTopMargin() - height
+            # The native histogram can have extra space above the maximum.
+            frame_axes = (axes[0], dict(axes[1], low=low, high=high))
+            left, bottom = stats_origin(canvas, xe, None, frame_axes, contents[1:-1], width, height)
         box = ROOT.TPaveStats(left, bottom, left + width, bottom + height, "brNDC")
         box.SetFillColor(ROOT.gStyle.GetStatColor())
         box.SetTextFont(ROOT.gStyle.GetStatFont())

@@ -1,6 +1,7 @@
 use crate::reader::{AxisStats, Graph, Heatmap, Histogram, Kind, Node, Reader, Reply};
 use crate::export::{Frame, SavePrompt};
 use crate::heatmap::map_axes;
+use crate::live::{LiveProjection, ProjectionInput};
 use crate::plot::{one_axes, Axis};
 use crate::ticks::AxisStyle;
 use crossterm::event::KeyCode;
@@ -144,6 +145,8 @@ pub struct Browser {
     pub page_rows: usize,
     pub file_info: Option<usize>,
     pub show_stats: bool,
+    pub projection: Option<LiveProjection>,
+    pub projection_input: Option<ProjectionInput>,
     // Wait for an outstanding request before sending a new one.
     open_requested: bool,
 }
@@ -169,6 +172,8 @@ impl Browser {
             page_rows: 1,
             file_info: None,
             show_stats: false,
+            projection: None,
+            projection_input: None,
             open_requested: false,
         }
     }
@@ -370,6 +375,9 @@ impl Browser {
                 _ => (),
             }
             return Ok(());
+        }
+        if self.projection_input.is_some() || self.projection.is_some() || (key == KeyCode::Char('p') && self.aspect_input.is_none()) {
+            if self.projection_key(key) { return Ok(()); }
         }
         if key == KeyCode::Char('s') && self.pending.is_none() && self.rebin_input.is_none() && self.aspect_input.is_none()
             && self.view.is_plot() {

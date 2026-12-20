@@ -1,5 +1,15 @@
 # Release history
 
+## 0.4.0
+
+- Press `p` on a 2D histogram to project a band onto X or Y. Move the band with the mouse or arrow keys. Change its width while you view the projection.
+- Save both plots in a terminal PNG or use PyROOT to save the projected histogram alone as a PNG.
+- Adjusted the bin widths in both sample files so that the bin edges align with the default ROOT ticks on linear axes.
+- Fixed a display error that could extend a bar or a color into an adjacent histogram bin.
+- Aligned graph points and error bars with the Y ticks. Corrected tick labels for small values and narrow ranges.
+- Moved the statistics box to the corner that covers the least bar area on 1D histograms.
+- Kept counts and the end of the selected object path visible in narrow windows.
+
 ## 0.3.1
 
 - Move past ROOT directories without opening them. Press Enter to open or close a directory. Right opens it. Left or Backspace closes it.

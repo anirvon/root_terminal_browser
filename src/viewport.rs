@@ -77,6 +77,11 @@ impl Viewport {
     pub fn size(&self) -> (u16, u16) { (self.x.total as u16, self.y.total as u16) }
     pub fn clipped(&self) -> bool { self.x.limit() > 0 || self.y.limit() > 0 }
 
+    pub fn logical_cell(&self, event: MouseEvent) -> Option<(usize, usize)> {
+        let (x, y) = (usize::from(event.column), usize::from(event.row));
+        (x < self.x.visible && y < self.y.visible).then_some((self.x.offset + x, self.y.offset + y))
+    }
+
     pub fn contains(&self, x: usize, y: usize) -> bool {
         (self.x.offset..self.x.offset + self.x.visible).contains(&x) && (self.y.offset..self.y.offset + self.y.visible).contains(&y)
     }

@@ -2,7 +2,7 @@
 
 Browse a local ROOT file in a Linux terminal or WSL2 Ubuntu. Use the left pane to select an object. The right pane shows histograms, graphs, and distributions of numeric tree branches.
 
-- The browser shows `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D` as bar charts. It shows the corresponding `TH2` classes as color maps.
+- The browser shows `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D` as bar charts. It shows the corresponding `TH2` classes as color maps. Press `p` for a [live projection](#project-a-band-of-a-2d-histogram).
 - The browser shows `TGraph`, `TGraphErrors`, and `TGraphAsymmErrors` as point plots. Open a `TMultiGraph` to select one graph at a time.
 - Open a saved [`TCanvas` or `TPad`](#saved-canvases-and-pads) to select its histograms and graphs.
 - Open a `TTree`, `TNtuple`, or `TNtupleD` to select a numeric branch.
@@ -73,7 +73,7 @@ The sample file contains synthetic detector data. The first plot shows a graph w
 | --- | --- |
 | `graphs` | Compare a graph without errors and a graph with symmetric errors. Open `channels` to see the members of a `TMultiGraph`. |
 | `spectra` | Select one of the five 1D histogram classes. Press `r` to group bins. |
-| `maps` | Select one of the five 2D histogram classes. Press `z` to change the color scale. |
+| `maps` | Select one of the five 2D histogram classes. Press `z` to change the color scale or `p` to project a band onto X or Y. |
 | `trees` | Open `Events` to compare scalar and array branches. Open `Timing` or `Energy` to see a tuple. |
 | `detector` | Open the saved canvas. Select a pad to see its contents. Try `calibration` for asymmetric errors or `comparison` for two graphs and a legend. |
 | `unsupported` | Select a stored string or profile to see the class name and project link. |
@@ -118,6 +118,7 @@ The default build can open both sample files. To create a new copy of the full s
 | Right | Open a closed directory or group. If it is open, move to its first child. |
 | Left, Backspace | Close an open directory or group. Otherwise, move to the parent. In a text prompt, Backspace deletes a character. |
 | Enter | Open or close the selected directory or group. Retry the selected plot after a read error. |
+| p | Start a live projection of a 2D histogram. Select the axis, type the number of bins, and press Enter. |
 | r | Rebin the displayed 1D histogram. Type the number of adjacent bins per group and press Enter. Press Esc to cancel. |
 | u, U | Press lowercase u to undo one rebin. Press uppercase U to restore the original bins. |
 | x, y, z | Toggle the selected axis between linear and base-10 log scales. On a 2D histogram, z controls the color scale. Graphs and 1D histograms use x and y. |
@@ -177,13 +178,15 @@ The text below the plot gives the number of finite points and the graph class. I
 ## Histogram display
 
 - For a stored 1D histogram, the horizontal scale uses the stored bin edges. The vertical scale shows the stored bin contents, including negative weights. The text below the plot gives the entry count and the underflow and overflow contents.
-- Each `#` fills part of a bar. If several bins occupy one terminal column, the column shows their largest positive and largest negative contents. A wider terminal can show more detail.
+- Each `#` fills part of a bar. The browser uses the center of each terminal column to select its bin. If a narrow bin falls between column centers, the nearest column also includes that bin. A column that contains several bins shows their largest positive and largest negative contents.
 - For a numeric branch, the reader scans the branch to find its finite range, then counts values in up to 50 equal-width bins. The last bin includes the upper limit. A constant branch uses one bin. Each element of a fixed-size or variable-size numeric array contributes one value. The text below the plot gives the number of tree entries, finite values, and skipped non-finite values.
 - Open a split branch to browse its children. Selecting a string or other unsupported leaf displays a message.
 
+In narrow windows, `UF` means underflow, `OF` means overflow, `NF` means non-finite values, and `Vis` means visible points. If a full count does not fit, the browser asks you to widen the window.
+
 The statistics box starts hidden. The highlighted control at the upper right reads `[i] Show stats`. Press `i` to open the box. The control then reads `[i] Hide stats`. The first row shows the entries, followed by the mean and standard deviation. A 2D histogram has separate X and Y statistics. For a branch, entries count the finite values that filled the histogram. Stored histograms use their saved ROOT statistics. If ROOT must reconstruct the moments, the viewer weights the regular bin centers by their contents. A short terminal shows fewer rows in the box. A 2D map needs at least six plot rows to display the box. The ROOT canvas has room for the full box. [ROOT statistics box reference](https://root.cern/doc/master/classTPaveStats.html)
 
-On a 2D histogram, the box goes in the corner where it covers the smallest area of filled bins. If two or more corners have the same score, the viewer tries the upper right first, then the upper left, lower left, and lower right. The terminal PNG uses the position on the screen. The ROOT canvas uses the same rule with its own box and axis dimensions. The X-axis title is centered below the plotted bins in both PNG formats.
+On a histogram, the box goes in the corner where it covers the smallest area of bars or filled bins. If two or more corners have the same score, the viewer tries the upper right first, then the upper left, lower left, and lower right. The terminal PNG uses the position on the screen. The ROOT canvas uses the same rule with its own box and axis dimensions. The X-axis title is centered below the plotted bins in both PNG formats.
 
 The default aspect ratio fits the available space. A custom ratio applies to the area between the axes and stays in effect as you browse or resize the terminal. The viewer fits whole terminal cells. If the terminal does not report cell dimensions, the viewer assumes that each cell is twice as tall as it is wide. Both PNG formats use the selected width-to-height ratio. The terminal PNG adds space around the plot pane as needed to keep all labels visible.
 
@@ -196,6 +199,28 @@ Press `r`, type a positive integer, and press Enter. For example, a group size o
 Select a 2D histogram to see its COLZ view. The horizontal and vertical axes use the stored bin edges. The vertical strip on the right shows the Z palette. Read its numeric labels beside the strip and its axis title below the X title. Each shade has an ASCII character from `.:-=+*#@`. If multiple bins occupy one terminal cell, the cell shows the largest visible bin content. Empty bins are blank on a nonnegative map. A signed linear map includes zeros.
 
 True-color terminals use Cividis, a dark-blue-to-yellow palette designed for readers with red–green color vision deficiency. The viewer uses an approximation on 256-color and basic color terminals. Monochrome terminals use the same characters and numeric legend. To select monochrome mode, run `NO_COLOR=1 ./target/release/root-browser FILE.root`. [Cividis design paper](https://arxiv.org/abs/1712.01662)
+
+### Project a band of a 2D histogram
+
+Open `examples/browser-demo.root`. Open the `maps` directory and select `energy`. Press `p`, then `x`, then `3` and Enter. The map stays on the left. The histogram on the right shows the sum of three adjacent Y bins at each X bin. Move the mouse over the map or press Up or Down to move the band. Press Esc to return to the navigator.
+
+| Projection | Bins to sum | Move by one bin |
+| --- | --- | --- |
+| `x` | A horizontal band of Y bins | Up or Down |
+| `y` | A vertical band of X bins | Right or Left |
+
+The first band starts near the center of the map. The default width is one bin. The bin under the pointer is the first bin of the band. The band extends toward higher coordinates and stops at the last regular bin. The display shows the selected bin numbers and their coordinate interval. The lower edge is included. The upper edge is excluded.
+
+The highlighted band shows only the bins that contribute to the projection. If several bins share a terminal cell, the band can hide data from adjacent bins. Use the bin numbers and the coordinate interval to check the selection. On a linear axis with equal bins, the band keeps the same thickness until it reaches the last bin. On a log axis or an axis with unequal bins, the thickness follows the bin edges.
+
+If the band contains positive and negative weights, their sum can be zero. When all regular bins of the projection are zero, the browser shows a message beside the projection title if there is space. Check the underflow and overflow counts below the plot.
+
+- Press Space to pause or resume mouse tracking. You can still click or drag on the map when tracking is paused. Use the arrow keys for an exact selection if one terminal cell contains several bins.
+- Press `+` or `-` to change the width by one bin. To set a new width, type a number and press Enter. Home and End move the start of the band to the first or last visible bin.
+- Press `x` or `y` to switch the projection axis. To change log scales, press Esc and set the scales on the original map.
+- Press `i` to show or hide statistics for the projection. Press `s` to save both plots in a terminal PNG. Press Tab in the save prompt to save the projected histogram alone with PyROOT.
+
+The browser sums the original bin contents and stored variances in memory. It keeps underflow and overflow on the projected axis. You can use projections without PyROOT. The same controls apply to a histogram inside a saved canvas.
 
 ### Use log scales
 
@@ -236,7 +261,9 @@ Memory is proportional set size (PSS) for the viewer and its child processes, ro
 
 The stripped release executable occupied 1.11 MiB on disk. In a separate installation test, a fresh default Python environment occupied 129.8 MiB in apparent size. Installing PyROOT with `--with-root` increased the same environment to 695.0 MiB. Both figures exclude the Rust build directory and the system Python installation.
 
-The reader sends histogram and graph metadata as JSON. Graph coordinates and error arrays follow as little-endian doubles. For 1D histograms, the bin edges, bin contents, and stored variances follow as little-endian doubles. For 2D histograms, the bin contents use this format. The terminal waits for keyboard input, a reader reply, or a signal. The viewer sets `OPENBLAS_NUM_THREADS=1` for the reader if the variable is unset. Set this variable before starting the viewer to select a different thread count.
+The reader sends histogram and graph metadata as JSON. Graph coordinates and error arrays follow as little-endian doubles. For 1D histograms, the bin edges, bin contents, and stored variances follow as little-endian doubles. For 2D histograms, the reader uses this format for bin contents, stored variances, and any nonzero underflow and overflow rows or columns. The browser keeps these arrays in memory so it can move the projection band without another file read.
+
+The terminal waits for keyboard input, mouse input, a reader reply, or a signal. The viewer sets `OPENBLAS_NUM_THREADS=1` for the reader if the variable is unset. Set this variable before starting the viewer to select a different thread count.
 
 The reader keeps one container, such as the current tree or directory, to reuse its metadata. When you open a saved canvas, the reader loads the canvas and keeps it in memory while you browse its pads. It disables the uproot object and array caches and collects unused objects after each request. Returning to a plot can require another read. For a numeric branch, the reader keeps finite values for the bin count while the chunks fit in a 64 MiB budget. If they exceed the budget, it releases the chunks and reads the baskets again.
 
@@ -266,7 +293,7 @@ To run all checks before a release, use `make release-tests`. To see the availab
 | Command | What the test checks |
 | --- | --- |
 | `make unit` | Rust and Python tests for ROOT keys, bins, graph points, errors, statistics, and tree branches. The reader also checks each object in the full sample file. |
-| `make terminal` | Keyboard controls, color modes, branch selection, saved canvas navigation, asymmetric error bars, the link for unsupported objects, terminal restoration, and both PNG outputs. |
+| `make terminal` | Keyboard controls, color modes, branch selection, saved canvas navigation, live projections, asymmetric error bars, the link for unsupported objects, terminal restoration, and both PNG outputs. |
 | `make layout` | Cell positions of axes, tick labels, the palette, statistics boxes, and controls. The matrix covers TH1D and TH2D, all log-axis combinations, three aspect settings, four color modes, and six terminal sizes. Additional cases check long labels, wide characters, prompts during resize, and scrolling at 24×8 and 12×4. |
 | `make integrity` | Input file integrity during navigation, rebinning, changes to the view, export, an export error, normal exit, Ctrl+C, and a failed open. The test uses writable and read-only files and opens them through a symbolic link. |
 | `make fuzz` | Random bin contents, edges, rebin factors, axis settings, and plot dimensions in Rust. The Python reader receives random bytes, truncated and mutated ROOT files, and valid and invalid object paths. Each reader process has limits on time, memory, and output size. |

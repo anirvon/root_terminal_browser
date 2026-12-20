@@ -75,7 +75,8 @@ def main():
                 terminal.tmux("resize-window", "-x", "104", "-y", "28")
                 # A bare Esc can consume the leading escape byte of Home in the same terminal read.
                 # CSI 27 u encodes a complete Escape key even when both keys arrive together.
-                terminal.tmux("send-keys", "-l", "\x1b[27u")
+                # Close a prompt or file information first, then leave the live projection.
+                terminal.tmux("send-keys", "-l", "\x1b[27u" * 2)
                 terminal.keys("Home")
                 terminal.wait_for("> # first;1 [TH1D]", "Underflow", timeout=90)
                 terminal.keys("I")

@@ -50,6 +50,8 @@ fn thin_horizontal_labels(ticks: &mut [Tick], axis: Axis, cells: usize) {
         }) { break; }
         stride = if stride == decade { 2 * decade } else if stride == 2 * decade { 5 * decade } else { decade *= 10; decade };
     }
+    // A regular stride can skip every label except the first, even when both ends fit.
+    if stride >= majors.len() && spans[0].end < spans.last().unwrap().start { stride = majors.len() - 1; }
     for (i, t) in majors.iter_mut().enumerate() {
         if i % stride != 0 { t.label = None; }
     }
@@ -74,7 +76,13 @@ pub fn ruler(axis: Axis, style: AxisStyle, cells: usize, horizontal: bool) -> Ru
         if !horizontal { cell = cells - 1 - cell; }
         if marks[cell] == ' ' { marks[cell] = ['+', ':', '.'][t.level as usize]; }
         if let Some(mut text) = t.label {
-            if !horizontal && text.len() > 10 { text = tick((t.value - axis.offset()) / 10f64.powi(style.exponent(axis))); }
+            if !horizontal && text.len() > 10 {
+                // Compact the formatted number without rounding distinct ticks to the same three decimals.
+                if let Ok(value) = text.parse::<f64>() {
+                    let compact = format!("{value:e}");
+                    if compact.len() < text.len() { text = compact; }
+                }
+            }
             let width = if horizontal { text.len() } else { 1 };
             if width > cells { continue; }
             let start = cell.saturating_sub(width / 2).min(cells - width);
@@ -91,8 +99,9 @@ pub fn ruler(axis: Axis, style: AxisStyle, cells: usize, horizontal: bool) -> Ru
     if style.divisions != 0 && labels.iter().all(String::is_empty) {
         for t in [0.0, 1.0] {
             let text = tick((axis.at(t) - axis.offset()) / 10f64.powi(style.exponent(axis)));
-            if horizontal && text.len() > cells / 2 { continue; }
+            if horizontal && text.len() > cells { continue; }
             let pos = if horizontal { if t == 0.0 { 0 } else { cells - text.len() } } else if t == 0.0 { cells - 1 } else { 0 };
+            if horizontal && t == 1.0 && !labels[0].is_empty() && pos <= labels[0].len() { continue; }
             labels[pos] = text;
         }
     }
@@ -110,6 +119,20 @@ mod tests {
         let (marks, labels) = horizontal(axis, style, 18);
         assert_eq!(labels.split_whitespace().collect::<Vec<_>>(), ["3", "4", "5", "6", "7"]);
         assert_eq!(marks.matches('+').count(), 9);
+        let (_, labels) = horizontal(Axis { low: 0.1, high: 0.9, log: false }, AxisStyle::default(), 8);
+        assert_eq!(labels.split_whitespace().collect::<Vec<_>>(), ["0.1", "0.9"]);
+        let (_, labels) = horizontal(Axis { low: 100., high: 200., log: false }, AxisStyle { divisions: 100, ..style }, 6);
+        assert_eq!(labels.trim(), "100");
+    }
+
+    #[test]
+    fn compact_vertical_labels_keep_distinct_tick_values() {
+        let axis = Axis { low: 1e-8, high: 1.002e-8, log: false };
+        let style = AxisStyle { plain_log: true, ..Default::default() };
+        let vertical = ruler(axis, style, 30, false);
+        let labels: Vec<f64> = vertical.labels.iter().filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect();
+        assert_eq!(labels.len(), 11);
+        assert!(labels.windows(2).all(|pair| pair[0] > pair[1]));
     }
 
     #[test]

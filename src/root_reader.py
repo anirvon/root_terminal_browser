@@ -135,22 +135,38 @@ def histogram_statistics(obj, values, index):
     return axis_statistics(mean, weights @ ((centers - mean) ** 2) / total)
 
 
-def stored_heatmap(obj):
-    bins = obj.values(flow=False)
-    values = bins.T.ravel()
+def stored_heatmap(obj, projection=False):
+    # Uproot indexes by X, Y. In the ROOT buffer X varies fastest, with flow cells on all four sides.
+    cells = obj.values(flow=True).T
+    bins = cells[1:-1, 1:-1]
+    values = bins.ravel()
     if not np.all(np.isfinite(values)):
         raise ValueError("This histogram has a non-finite bin content.")
+    sumw2 = np.asarray(obj.member("fSumw2")) if obj.weighted else np.empty(0)
+    if sumw2.size and sumw2.size != cells.size:
+        sumw2 = np.empty(0)
     # In COLZ a zero bin with a stored error can still contain weighted entries.
     occupied_zeros, zero_errors = [], []
-    if obj.weighted and np.any(values == 0):
-        errors = obj.errors().T.ravel()
-        occupied_zeros = np.flatnonzero((values == 0) & (errors > 0)).tolist()
-        zero_errors = errors[occupied_zeros].tolist()
+    if sumw2.size:
+        variances = sumw2.reshape(cells.shape)[1:-1, 1:-1]
+        occupied = (bins == 0) & (variances > 0) & np.isfinite(variances)
+        occupied_zeros = np.flatnonzero(occupied).tolist()
+        zero_errors = np.sqrt(variances[occupied]).tolist()
     x_axis, y_axis = obj.axes
-    return dict(title=obj.title or obj.name, x_label=x_axis.member("fTitle") or "X", y_label=y_axis.member("fTitle") or "Y",
-                z_label=obj.member("fZaxis").member("fTitle") or "Bin content", x_edges=axis_edges(x_axis).tolist(), y_edges=axis_edges(y_axis).tolist(),
-                values=values, occupied_zeros=occupied_zeros, zero_errors=zero_errors, entries=obj.member("fEntries"),
-                stats=[histogram_statistics(obj, bins, i) for i in (0, 1)], styles=[axis_style(axis) for axis in (x_axis, y_axis, obj.member("fZaxis"))])
+    z_axis = obj.member("fZaxis")
+    heatmap = dict(title=obj.title or obj.name, x_label=x_axis.member("fTitle") or "X", y_label=y_axis.member("fTitle") or "Y",
+                   z_label=z_axis.member("fTitle") or "Bin content", x_edges=axis_edges(x_axis).tolist(), y_edges=axis_edges(y_axis).tolist(),
+                   values=values, occupied_zeros=occupied_zeros, zero_errors=zero_errors, entries=obj.member("fEntries"),
+                   stats=[histogram_statistics(obj, bins.T, i) for i in (0, 1)], styles=[axis_style(axis) for axis in (x_axis, y_axis, z_axis)])
+    if projection:
+        # Save Y underflow and overflow rows, then X underflow and overflow columns. A regular band never uses a corner.
+        flows = np.concatenate((cells[0, 1:-1], cells[-1, 1:-1], cells[1:-1, 0], cells[1:-1, -1]))
+        heatmap.update(flows=flows if np.any(flows) else flows[:0], sumw2=sumw2, is_float=obj.classname == "TH2F")
+        for field, member in (("total_weight", "fTsumw"), ("total_weight_squared", "fTsumw2")):
+            total = obj.member(member, none_if_missing=True)
+            if total is not None and np.isfinite(total):
+                heatmap[field] = total
+    return heatmap
 
 
 def stored_histogram(obj):
@@ -387,8 +403,12 @@ def handle_request(containers, request, canceled, canvas_script):
                     graph[key] = graph[key].tolist()
             send(dict(graph=graph))
     elif obj.classname in HISTOGRAM_2D:
-        heatmap = stored_heatmap(obj)
-        if request.get("format") in ("f64le", "f64le-v2"):
+        projection = request.get("format") == "f64le-v2" and request.get("projection", False)
+        heatmap = stored_heatmap(obj, projection)
+        if projection:
+            values, flows, sumw2 = (heatmap.pop(key) for key in ("values", "flows", "sumw2"))
+            send_arrays(dict(heatmap=heatmap, binary_values=values.size, projection_lengths=[flows.size, sumw2.size]), [values, flows, sumw2])
+        elif request.get("format") in ("f64le", "f64le-v2"):
             values = heatmap.pop("values")
             send_arrays(dict(heatmap=heatmap, binary_values=values.size), [values])
         else:

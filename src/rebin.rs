@@ -39,7 +39,7 @@ impl Histogram {
 }
 
 // ROOT invalidates the original moments when an incomplete group moves into overflow.
-fn binned_statistics(values: &[f64], edges: &[f64]) -> Option<AxisStats> {
+pub(crate) fn binned_statistics(values: &[f64], edges: &[f64]) -> Option<AxisStats> {
     let total: f64 = values.iter().sum();
     if total == 0.0 { return Some(AxisStats { mean: 0.0, std_dev: 0.0 }); }
     let centers = edges.windows(2).map(|e| e[0] * 0.5 + e[1] * 0.5);

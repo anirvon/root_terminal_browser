@@ -88,7 +88,8 @@ pub fn graph_chart(graph: &Graph, width: usize, height: usize, x: Axis, y: Axis)
     let mut cells = vec![b' '; columns * height];
     // The first X tick and the lowest Y tick are on the axis spines. Keep markers inside the data area.
     let col = |value| ((x.position(value) * columns as f64).round() as usize).saturating_sub(1).min(columns - 1);
-    let row = |value| (((1.0 - y.position(value)) * height as f64).round() as usize).min(height - 1);
+    // Round from the bottom before reversing the rows, as the Y ruler does at half-cell ties.
+    let row = |value| height.saturating_sub((y.position(value) * height as f64).round() as usize).min(height - 1);
     let mut visible = 0;
     for (i, point) in graph.points(x.log, y.log) {
         visible += 1;
@@ -119,6 +120,28 @@ pub fn graph_chart(graph: &Graph, width: usize, height: usize, x: Axis, y: Axis)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markers_and_error_endpoints_align_with_y_ticks_at_half_rows() {
+        let x = Axis { low: 0., high: 10., log: false };
+        for (axis, mid) in [(x, 5.), (Axis { low: 1., high: 100., log: true }, 10.)] {
+            let mut graph = Graph {
+                x: vec![2., 5., 8.], y: vec![axis.low, mid, axis.high],
+                ex_low: vec![0.; 3], ex_high: vec![0.; 3], ey_low: vec![0., 0., axis.high - mid], ey_high: vec![mid - axis.low, 0., 0.],
+                ..Default::default()
+            };
+            graph.styles[1].divisions = -2;
+            for height in [7, 8, 9, 17] {
+                let chart = graph_chart(&graph, 30, height, x, axis);
+                let row = height / 2;
+                assert_eq!(chart.lines[row].as_bytes()[chart.gutter - 1], b'+');
+                let marks = |r: usize| chart.lines[r][chart.gutter..].replace(' ', "");
+                assert_eq!(marks(row), "|*|");
+                assert_eq!(marks(row - 1), "|");
+                assert_eq!(marks(row + 1), "|");
+            }
+        }
+    }
 
     #[test]
     fn unsorted_points_and_overlapping_error_bars_keep_the_markers() {

@@ -136,19 +136,20 @@ def write_demo(root):
     time = 40 + 2 * (energy - 5) + rng.normal(0., 1., len(energy))
     signal = 12 * measured * np.exp(-0.01 * x**2)
 
+    # Use whole intervals between the default ROOT ticks for each bin. Keep integer channel numbers at bin centers.
     root.mkdir("spectra").cd()
     fill(ROOT.TH1D("energy", "Energy spectrum;Measured energy [GeV];Events per bin", 40, 1, 9), measured)
-    fill(ROOT.TH1F("time", "Arrival time;Time [ns];Events per bin", 48, 34, 46), time)
+    fill(ROOT.TH1F("time", "Arrival time;Time [ns];Events per bin", 24, 34, 46), time)
     fill(ROOT.TH1I("channel", "Channel occupancy;Channel number;Events per channel", 12, -0.5, 11.5), channel)
     fill(ROOT.TH1S("signal", "Signal amplitude;Signal [mV];Events per bin", 40, 10, 90), signal)
-    fill(ROOT.TH1C("pedestal", "Pedestal noise;Voltage [mV];Samples per bin", 32, -4, 4), rng.normal(0., 1., 512))
+    fill(ROOT.TH1C("pedestal", "Pedestal noise;Voltage [mV];Samples per bin", 40, -4, 4), rng.normal(0., 1., 512))
 
     root.mkdir("maps").cd()
-    fill(ROOT.TH2D("energy", "Energy response;Generated energy [GeV];Measured energy [GeV];Events per bin", 40, 1, 9, 32, 1, 9), energy, measured)
-    fill(ROOT.TH2F("spot", "Beam spot;Horizontal position [mm];Vertical position [mm];Events per bin", 36, -12, 12, 30, -9, 9), x, y)
+    fill(ROOT.TH2D("energy", "Energy response;Generated energy [GeV];Measured energy [GeV];Events per bin", 40, 1, 9, 40, 1, 9), energy, measured)
+    fill(ROOT.TH2F("spot", "Beam spot;Horizontal position [mm];Vertical position [mm];Events per bin", 24, -12, 12, 36, -9, 9), x, y)
     fill(ROOT.TH2I("time", "Arrival time;Generated energy [GeV];Time [ns];Events per bin", 30, 2, 8, 24, 34, 46), energy, time)
-    fill(ROOT.TH2S("signal", "Signal by position;Horizontal position [mm];Signal [mV];Events per bin", 36, -12, 12, 32, 10, 90), x, signal)
-    fill(ROOT.TH2C("occupancy", "Channel occupancy;Channel number;Time [ns];Events per bin", 12, -0.5, 11.5, 30, 34, 46), channel, time)
+    fill(ROOT.TH2S("signal", "Signal by position;Horizontal position [mm];Signal [mV];Events per bin", 24, -12, 12, 40, 10, 90), x, signal)
+    fill(ROOT.TH2C("occupancy", "Channel occupancy;Channel number;Time [ns];Events per bin", 12, -0.5, 11.5, 24, 34, 46), channel, time)
 
     write_trees(root, rng, energy, measured, time, signal, x, y)
     write_canvas(root)

@@ -65,11 +65,22 @@ impl Axis {
         }
     }
 
+    // A decimal bin edge can land a few ulps above a cell center, for example at 6.500000000000003.
+    // Count centers strictly below the edge. Treat ties within a billionth of a cell as exact.
+    pub fn boundary(self, value: f64, cells: usize) -> usize {
+        (self.position(value) * cells as f64 - 0.5 - 1e-9).ceil() as usize
+    }
+
     pub fn span(self, low: f64, high: f64, cells: usize) -> Range<usize> {
-        if high <= self.low || low >= self.high { return 0..0; }
-        let start = ((self.position(low) * cells as f64).floor() as usize).min(cells - 1);
-        let stop = (self.position(high) * cells as f64).ceil() as usize;
-        start..stop.clamp(start + 1, cells)
+        if cells == 0 || high <= self.low || low >= self.high { return 0..0; }
+        // Assign cell centers to [low, high). Both bins use the same boundary at a shared edge.
+        let start = self.boundary(low, cells);
+        let end = self.boundary(high, cells);
+        if start < end { return start..end; }
+        // A narrow bin can fall between centers. Keep its peak in the nearest cell.
+        let center = ((self.position(low) + self.position(high)) * 0.5 * cells as f64) as usize;
+        let center = center.min(cells - 1);
+        center..center + 1
     }
 
     pub fn offset(self) -> f64 {

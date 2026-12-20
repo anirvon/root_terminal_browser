@@ -1,12 +1,14 @@
 use crate::browser::{entry_count, Browser, Scales, StatsBox, View};
 use crate::graph::graph_chart;
-use crate::heatmap::{map_axes, map_grid, palette_level, stats_corner, Palette};
+use crate::heatmap::{map_axes, map_band, map_grid, palette_level, stats_corner, MapAxis, Palette};
+use crate::live::{Band, ProjectionInput};
+use crate::projection::Direction;
 use crate::plot::{chart, Axis};
 use crate::ticks::{ruler, AxisStyle, Ruler};
 use crate::reader::Kind;
 use crate::viewport::Viewport;
 use crossterm::cursor::{Hide, MoveTo, Show};
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::style::{Attribute, Print, SetAttribute};
 use crossterm::terminal::{self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
@@ -22,6 +24,7 @@ pub struct Screen {
     aspect: Option<f64>,
     cell_aspect: f64,
     plot_cache: Option<CachedPlot>,
+    map_area: Option<MapArea>,
     pub viewport: Viewport,
     terminal_size: Option<(u16, u16)>,
     focus: Option<(Focus, usize, usize)>,
@@ -46,6 +49,14 @@ struct CachedPlot {
     statistics: Vec<u8>,
 }
 
+struct MapArea {
+    left: usize,
+    top: usize,
+    x: MapAxis,
+    y: MapAxis,
+    z: Axis,
+}
+
 static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MOUSE_CAPTURED: AtomicBool = AtomicBool::new(false);
 
@@ -63,6 +74,31 @@ fn fit(text: &str, width: usize) -> String {
         used += cells;
     }
     result
+}
+
+// A clipped number can look like a different measurement. Shorten the labels before dropping a line.
+fn summary(width: usize, fields: &[(&str, String)]) -> String {
+    for (separator, compact) in [("   ", false), (" ", false), (" ", true)] {
+        let mut line = String::new();
+        for (label, value) in fields {
+            if !line.is_empty() { line.push_str(separator); }
+            let label = match (*label, compact) {
+                ("Underflow", true) => "UF",
+                ("Overflow", true) => "OF",
+                ("Non-finite", true) => "NF",
+                ("Visible", true) => "Vis",
+                (label, _) => label,
+            };
+            if matches!(label, "bins" | "points") {
+                let unit = if value == "1" { label.trim_end_matches('s') } else { label };
+                line.push_str(&format!("{value} {unit}"));
+            } else {
+                line.push_str(&format!("{label} {value}"));
+            }
+        }
+        if line.len() <= width { return line; }
+    }
+    "Widen for counts".into()
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -110,7 +146,10 @@ impl PlotTitles {
     fn new(names: &[String], tick_notes: &str, width: usize, height: usize) -> Self {
         let mut notes = if tick_notes.is_empty() { vec![] } else { wrap(tick_notes, width) };
         if notes.len() > height - 14 { notes = vec!["Tick notation: press I".into()]; }
-        let mut lines: Vec<_> = names.iter().map(|s| wrap(s, width)).collect();
+        let mut lines: Vec<_> = names.iter().map(|s| {
+            // In a narrow pane the axis name can fit if we omit its leading coordinate letter.
+            if width < 29 && s.width() > width && s.width() <= width + 3 { wrap(&s[3..], width) } else { wrap(s, width) }
+        }).collect();
         let mut spare = height.saturating_sub(15 + notes.len());
         for title in &mut lines {
             let extra = spare.min(title.len() - 1);
@@ -153,7 +192,7 @@ impl Screen {
         let previous_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| { Self::restore(); previous_hook(info); }));
         let screen = Self { out: Vec::new(), palette: Palette::detect(), plot_bounds: None, aspect: None, cell_aspect: 0.5, plot_cache: None,
-                            viewport: Viewport::default(), terminal_size: None, focus: None };
+                            viewport: Viewport::default(), terminal_size: None, focus: None, map_area: None };
         terminal::enable_raw_mode()?;
         TERMINAL_ACTIVE.store(true, Ordering::Release);
         execute!(io::stdout(), EnterAlternateScreen, Hide)?;
@@ -202,15 +241,15 @@ impl Screen {
         self.text(0, y, width, &format!("{}+{}", "-".repeat(split), "-".repeat(width - split - 1)))
     }
 
-    fn statistics(stats: &StatsBox, x: Range<usize>, y: Range<usize>, filled: Option<&[bool]>) -> io::Result<Vec<u8>> {
-        let max_width = (x.len() * 2 / 3).min(34);
-        if max_width < 8 || y.len() < if filled.is_some() { 6 } else { 3 } { return Ok(Vec::new()); }
+    fn statistics(stats: &StatsBox, x: Range<usize>, y: Range<usize>, filled: &[bool], histogram: bool) -> io::Result<Vec<u8>> {
+        let max_width = if histogram { (x.len() / 2).max(8) } else { x.len() * 2 / 3 }.min(34);
+        if x.len() < 12 || y.len() < if histogram { 3 } else { 6 } { return Ok(Vec::new()); }
         let mut overlay = Vec::new();
         let fields_width = stats.fields.iter().map(|(label, value)| label.len() + value.len() + 3).max().unwrap_or(0);
         let inner = fields_width.min(max_width - 2);
         let width = inner + 2;
         let height = (stats.fields.len() + 2).min(y.len());
-        let (dx, dy) = filled.map_or((x.len() - width, 0), |cells| stats_corner(cells, x.len(), width, height));
+        let (dx, dy) = stats_corner(filled, x.len(), width, height);
         let left = x.start + dx;
         let border = format!("+{}+", "-".repeat(inner));
         let mut row = y.start + dy;
@@ -322,17 +361,18 @@ impl Screen {
             let was_clipped = self.viewport.clipped();
             let keep_position = was_clipped && self.focus.is_some_and(|(_, x, y)| !self.viewport.contains(x, y));
             self.viewport.resize(size);
-            if was_clipped != self.viewport.clipped() {
-                if was_clipped {
-                    execute!(io::stdout(), DisableMouseCapture)?;
-                    MOUSE_CAPTURED.store(false, Ordering::Release);
-                } else {
-                    MOUSE_CAPTURED.store(true, Ordering::Release);
-                    execute!(io::stdout(), EnableMouseCapture)?;
-                }
-            }
             self.terminal_size = Some(size);
             if !keep_position { self.focus = None; }
+        }
+        let capture = self.viewport.clipped() || app.projection.is_some();
+        if capture != MOUSE_CAPTURED.load(Ordering::Acquire) {
+            if capture {
+                MOUSE_CAPTURED.store(true, Ordering::Release);
+                execute!(io::stdout(), EnableMouseCapture)?;
+            } else {
+                execute!(io::stdout(), DisableMouseCapture)?;
+                MOUSE_CAPTURED.store(false, Ordering::Release);
+            }
         }
         let (columns, rows) = self.viewport.size();
         let (width, height) = (usize::from(columns), usize::from(rows));
@@ -360,6 +400,11 @@ impl Screen {
             self.follow(Focus::Info, 0, 0);
             return self.present();
         }
+        if app.projection.is_some() {
+            self.draw_projection(app, width, height, per_row)?;
+            self.draw_controls(app, width, height)?;
+            return self.present();
+        }
         let split = (width / 3).clamp(18, 50);
         let right = split + 2;
         let panel = width - right - 1;
@@ -367,14 +412,15 @@ impl Screen {
         queue!(self.out, SetAttribute(Attribute::Bold))?;
         let banner = if self.viewport.clipped() { "Shift+arrows pan" } else { crate::BANNER };
         self.text(1, 0, width - 2, banner)?;
-        if app.save_input.is_none() && app.rebin_input.is_none() && app.aspect_input.is_none() && !matches!(app.view, View::Unsupported(_)) {
+        if app.save_input.is_none() && app.rebin_input.is_none() && app.aspect_input.is_none() && app.projection_input.is_none()
+            && !matches!(app.view, View::Unsupported(_)) {
             let toggle = if app.show_stats { "[i] Hide stats" } else { "[i] Show stats" };
             let accent = self.key_accent();
             queue!(self.out, MoveTo((width - toggle.len() - 1) as u16, 0), Print(accent), Print(toggle), SetAttribute(Attribute::Reset),
                    SetAttribute(Attribute::Bold))?;
         }
         self.text(1, 2, split - 2, &format!("ROOT {version}"))?;
-        self.text(right, 2, panel, &app.heading)?;
+        self.text(right, 2, panel, &fit_path(&app.heading, panel))?;
         queue!(self.out, SetAttribute(Attribute::Reset))?;
         self.rule(1, split, width)?;
         self.rule(height - 2, split, width)?;
@@ -428,7 +474,7 @@ impl Screen {
         }
         self.draw_plot(app, right, panel, height, per_row)?;
         self.draw_controls(app, width, height)?;
-        if app.save_input.is_none() && app.aspect_input.is_none() && app.rebin_input.is_none() {
+        if app.save_input.is_none() && app.aspect_input.is_none() && app.rebin_input.is_none() && app.projection_input.is_none() {
             if app.notice.is_empty() { self.follow(Focus::Object(app.selected), 0, list_top + app.selected.saturating_sub(app.offset)); }
             else { self.follow(Focus::Notice, 0, height - 1); }
         }
@@ -437,18 +483,32 @@ impl Screen {
 
     fn draw_plot(&mut self, app: &Browser, right: usize, panel: usize, height: usize, per_row: Option<f64>) -> io::Result<()> {
         let key = PlotKey { revision: app.plot_revision, scales: app.scales, right, width: panel, height, per_row };
+        let show_stats = app.show_stats && app.projection.is_none();
         if let Some(cache) = &self.plot_cache {
             if app.view.is_plot() && cache.key == key {
                 self.out.extend_from_slice(&cache.body);
-                if app.show_stats { self.out.extend_from_slice(&cache.statistics); }
+                if show_stats { self.out.extend_from_slice(&cache.statistics); }
                 return Ok(());
             }
         }
         self.plot_cache = None;
+        self.map_area = None;
         let start = self.out.len();
-        let stats_box = app.view.stats_box();
+        let statistics = self.draw_view(&app.view, app.scales, right..right + panel, height, per_row, app.projection.is_some(), None)?;
+        if app.view.is_plot() {
+            let body = self.out[start..].to_vec();
+            if show_stats { self.out.extend_from_slice(&statistics); }
+            self.plot_cache = Some(CachedPlot { key, body, statistics });
+        }
+        Ok(())
+    }
+
+    fn draw_view(&mut self, view: &View, scales: Scales, area: Range<usize>, height: usize,
+                 per_row: Option<f64>, projecting: bool, subtitle: Option<&str>) -> io::Result<Vec<u8>> {
+        let (right, panel) = (area.start, area.len());
+        let stats_box = view.stats_box();
         let mut statistics = Vec::new();
-        match &app.view {
+        match view {
             View::Unsupported(classname) => self.unsupported(right, panel, classname)?,
             View::Message(message) => {
                 // Wrap messages and diagnostics in the space available next to the navigator.
@@ -473,7 +533,7 @@ impl Screen {
                 }
             }
             View::Plot(_) | View::Graph(_) => {
-                let info = app.view.info(app.scales).unwrap();
+                let info = view.info(scales).unwrap();
                 let mut visible = 0;
                 match info.axes {
                     Ok(axes) => {
@@ -484,66 +544,75 @@ impl Screen {
                         let full_panel = right..right + panel;
                         let (right, panel) = (area.start, area.len());
                         let (top, rows) = (titles.top, titles.rows);
-                        let (lines, gutter, filled) = match &app.view {
+                        let (lines, gutter, filled) = match view {
                             View::Plot(history) => {
                                 let (lines, gutter) = chart(history.last().unwrap(), panel, rows, x, y);
-                                (lines, gutter, None)
+                                let filled = lines[..rows].iter().flat_map(|line| line.as_bytes()[gutter..].iter().map(|&c| c == b'#')).collect();
+                                (lines, gutter, filled)
                             }
                             View::Graph(graph) => {
                                 let chart = graph_chart(graph, panel, rows, x, y);
                                 visible = chart.visible;
-                                (chart.lines, chart.gutter, Some(chart.filled))
+                                (chart.lines, chart.gutter, chart.filled)
                             }
                             _ => unreachable!(),
                         };
                         self.draw_titles(&titles, full_panel, right + gutter - 1..right + panel)?;
                         for (i, line) in lines.iter().enumerate() { self.text(right, top + i, panel, line)?; }
                         if let Some(stats) = &stats_box {
-                            statistics = Self::statistics(stats, right + gutter..right + panel, top..top + rows, filled.as_deref())?;
+                            statistics = Self::statistics(stats, right + gutter..right + panel, top..top + rows, &filled, matches!(view, View::Plot(_)))?;
                         }
                     }
                     Err(message) => self.text(right, 6, panel, message)?,
                 }
-                if let View::Graph(graph) = &app.view {
+                if let View::Graph(graph) = view {
                     self.text(right, 3, panel, &graph.title)?;
                     let n = graph.x.len();
-                    let mut counts = if n == 1 { "1 point".to_owned() } else { format!("{n} points") };
-                    if n != visible { counts.push_str(&format!("   Visible {visible}")); }
-                    if graph.skipped > 0 { counts.push_str(&format!("   Non-finite {}", graph.skipped)); }
-                    self.text(right, height - 4, panel, &counts)?;
+                    let mut counts = vec![("points", n.to_string())];
+                    if n != visible { counts.push(("Visible", visible.to_string())); }
+                    if graph.skipped > 0 { counts.push(("Non-finite", graph.skipped.to_string())); }
+                    self.text(right, height - 4, panel, &summary(panel, &counts))?;
                     self.text(right, height - 3, panel, &graph.classname)?;
-                } else if let View::Plot(history) = &app.view {
+                } else if let View::Plot(history) = view {
                     let hist = history.last().unwrap();
-                    self.text(right, 3, panel, &hist.title)?;
-                    let count = hist.values.len();
-                    let bins = if count == 1 { "1 bin".to_owned() } else { format!("{count} bins") };
-                    let (counts, flows) = match hist.finite {
-                        Some(n) => {
-                            let tail = if hist.overflow == 0.0 { String::new() } else { format!("   Overflow {}", entry_count(hist.overflow)) };
-                            (format!("{bins}   Values {n}"), format!("Entries {}   Non-finite {}{tail}", entry_count(hist.entries), hist.skipped))
-                        }
-                        None => (format!("{bins}   Entries {}", entry_count(hist.entries)),
-                                 format!("Underflow {}   Overflow {}", entry_count(hist.underflow), entry_count(hist.overflow))),
+                    self.text(right, 3, panel, subtitle.unwrap_or(&hist.title))?;
+                    let bins = ("bins", hist.values.len().to_string());
+                    let entries = ("Entries", entry_count(hist.entries));
+                    let overflow = ("Overflow", entry_count(hist.overflow));
+                    let (counts, flows) = if let Some(n) = hist.finite {
+                        let mut extra = vec![entries, ("Non-finite", hist.skipped.to_string())];
+                        if hist.overflow != 0.0 { extra.push(overflow); }
+                        ([bins, ("Values", n.to_string())], extra)
+                    } else {
+                        ([bins, entries], vec![("Underflow", entry_count(hist.underflow)), overflow])
                     };
-                    self.text(right, height - 4, panel, &counts)?;
-                    self.text(right, height - 3, panel, &flows)?;
+                    self.text(right, height - 4, panel, &summary(panel, &counts))?;
+                    self.text(right, height - 3, panel, &summary(panel, &flows))?;
                 }
             }
             View::Map(map) => {
                 self.text(right, 3, panel, &format!("COLZ  {}", map.title))?;
-                match map_axes(map, app.scales) {
+                match map_axes(map, scales) {
                     Ok((x, y, z)) => {
                         let names = [format!("y  {}", map.y_label), format!("x  {}", map.x_label), format!("z  {}", map.z_label)];
                         let mut titles = PlotTitles::new(&names, &tick_notes(&[x, y, z], &map.styles).join("   "), panel, height);
                         let area = titles.fit_chart(right..right + panel, per_row, (y, map.styles[1]), Some((z, map.styles[2])));
                         let full_panel = right..right + panel;
-                        let (right, panel) = (area.start, area.len());
-                        let (top, rows) = (titles.top, titles.rows);
-                        let view = map_grid(map, panel, rows, x, y, z);
-                        let strip = view.gutter + view.width + 1;
+                        let view = map_grid(map, area.len(), titles.rows, (x, y, z), projecting && per_row.is_none());
+                        let (columns, rows) = (view.x.cells, view.y.cells);
+                        let strip = view.gutter + columns + 1;
+                        let panel = strip + view.z_ruler.label_width() + 3;
+                        if panel > area.len() {
+                            self.text(area.start, titles.top, area.len(), "Widen the terminal.")?;
+                            return Ok(statistics);
+                        }
+                        let right = area.start + (area.len() - panel) / 2;
+                        titles.top += (titles.rows - rows) / 2;
+                        titles.rows = rows;
+                        let top = titles.top;
                         if full_panel.start + names[0].width() < right + strip { self.text(right + strip, top - 1, panel - strip, "Z")?; }
                         self.draw_titles(&titles, full_panel.clone(), right + view.gutter - 1..right + strip - 1)?;
-                        for (i, cells) in view.levels.chunks_exact(view.width).enumerate() {
+                        for (i, cells) in view.levels.chunks_exact(columns).enumerate() {
                             let axis = view.y_ruler.y_prefix(i, view.gutter);
                             self.text(right, top + i, panel, &axis)?;
                             queue!(self.out, Print(self.palette.paint(cells)))?;
@@ -552,35 +621,131 @@ impl Screen {
                             queue!(self.out, Print(" "), Print(self.palette.paint(&[Some(level); 2])),
                                    Print(view.z_ruler.marks[i]), Print(&view.z_ruler.labels[i]))?;
                         }
-                        let baseline = view.y_ruler.baseline(x, map.styles[0], view.width, view.gutter);
+                        let baseline = view.y_ruler.baseline(x, map.styles[0], columns, view.gutter);
                         for (i, line) in baseline.iter().enumerate() { self.text(right, top + rows + i, panel, line)?; }
                         if let Some(stats) = &stats_box {
-                            statistics = Self::statistics(stats, right + view.gutter..right + strip - 1, top..top + rows, Some(&view.filled))?;
+                            statistics = Self::statistics(stats, right + view.gutter..right + strip - 1, top..top + rows, &view.filled, false)?;
                         }
-                        let stats = format!("{}x{} bins   Entries {}", map.x_edges.len() - 1, map.y_edges.len() - 1, entry_count(map.entries));
+                        let size = format!("{}x{}", map.x_edges.len() - 1, map.y_edges.len() - 1);
+                        let stats = summary(full_panel.len(), &[("bins", size), ("Entries", entry_count(map.entries))]);
                         self.text(full_panel.start, height - 3, full_panel.len(), &stats)?;
+                        self.map_area = Some(MapArea { left: right + view.gutter, top, x: view.x, y: view.y, z });
                     }
                     Err(message) => self.text(right, 6, panel, message)?,
                 }
             }
         }
-        if app.view.is_plot() {
-            let body = self.out[start..].to_vec();
-            if app.show_stats { self.out.extend_from_slice(&statistics); }
-            self.plot_cache = Some(CachedPlot { key, body, statistics });
+        Ok(statistics)
+    }
+
+    pub fn projection_mouse(&self, app: &mut Browser, event: MouseEvent) -> bool {
+        let (Some(live), Some(area)) = (&app.projection, &self.map_area) else { return false };
+        if app.save_input.is_some() || app.projection_input.is_some() || app.file_info.is_some()
+            || event.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) { return false; }
+        match event.kind {
+            MouseEventKind::Moved if live.follow_mouse => (),
+            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => (),
+            _ => return false,
+        }
+        let Some((x, y)) = self.viewport.logical_cell(event) else { return false };
+        if !(area.left..area.left + area.x.cells).contains(&x) || !(area.top..area.top + area.y.cells).contains(&y) { return false; }
+        let View::Map(map) = &app.view else { return false };
+        let first = match live.band.direction {
+            Direction::X => area.y.bin_at(&map.y_edges, area.y.cells - 1 - (y - area.top)),
+            Direction::Y => area.x.bin_at(&map.x_edges, x - area.left),
+        };
+        app.update_band(Band { first, ..live.band })
+    }
+
+    fn draw_projection(&mut self, app: &Browser, width: usize, height: usize, per_row: Option<f64>) -> io::Result<()> {
+        let (View::Map(map), Some(live)) = (&app.view, &app.projection) else { return Ok(()) };
+        let band = live.band;
+        let split = width / 2;
+        let right = split + 2;
+        let panel = width - right - 1;
+        self.aspect = None;
+        self.plot_bounds = Some([0, 2, width, height - 2]);
+        queue!(self.out, SetAttribute(Attribute::Bold))?;
+        self.text(1, 0, width - 18, &fit_path(&app.heading, width - 18))?;
+        let accent = self.key_accent();
+        queue!(self.out, Print(accent))?;
+        let toggle = if live.show_stats { "[i] Hide stats" } else { "[i] Show stats" };
+        self.text(width - toggle.len() - 1, 0, toggle.len(), toggle)?;
+        let mut label = band.label(map);
+        let count = band.end(map) - band.first;
+        let mut width_label = format!("  |  Width {count}");
+        if count < band.width { width_label.push_str(&format!(" of {}", band.width)); }
+        if label.len() + width_label.len() <= split - 2 { label.push_str(&width_label); }
+        self.text(1, 2, split - 2, &label)?;
+        let mut heading = format!("Projection {}", band.direction.axis());
+        if let View::Plot(history) = &live.view {
+            let note = "  |  All regular bins zero";
+            if heading.len() + note.len() <= panel && history.last().unwrap().values.iter().all(|&v| v == 0.) { heading.push_str(note); }
+        }
+        self.text(right, 2, panel, &heading)?;
+        queue!(self.out, SetAttribute(Attribute::Reset))?;
+        self.rule(1, split, width)?;
+        for y in 2..height - 2 { self.text(split, y, 1, "|")?; }
+        // Reuse the source plot across moves. Only the band and its 1D histogram need to change.
+        self.draw_plot(app, 1, split - 2, height, per_row)?;
+        if let Some(area) = &self.map_area {
+            let strip = map_band(map, band, area.x, area.y, area.z);
+            for (row, cells) in strip.levels.chunks_exact(strip.width).enumerate() {
+                let position = MoveTo((area.left + strip.left) as u16, (area.top + strip.top + row) as u16);
+                queue!(self.out, position, Print(self.palette.highlight(cells)))?;
+            }
+            let (bins, cells, unit) = match band.direction {
+                Direction::X => (map.y_edges.len() - 1, area.y.cells, "rows"),
+                Direction::Y => (map.x_edges.len() - 1, area.x.cells, "columns"),
+            };
+            if bins > cells {
+                let note = format!("{bins} bins in {cells} {unit}");
+                if label.len() + note.len() + 4 < split { self.text(split - note.len() - 1, 2, note.len(), &note)?; }
+            }
+        }
+        let scales = band.direction.projected_scales(app.scales);
+        let interval = band.interval(map, panel);
+        let statistics = self.draw_view(&live.view, scales, right..width - 1, height, per_row, true, Some(&interval))?;
+        if live.show_stats { self.out.extend_from_slice(&statistics); }
+        if app.save_input.is_none() && app.projection_input.is_none() {
+            self.follow(Focus::Object(app.selected), 0, 2);
         }
         Ok(())
     }
 
     fn draw_controls(&mut self, app: &Browser, width: usize, height: usize) -> io::Result<()> {
-        if app.view.is_plot() {
+        if let Some(input) = &app.projection_input {
+            let View::Map(map) = &app.view else { return Ok(()) };
+            let (prompt, editing) = match input {
+                ProjectionInput::Axis => ("Projection axis  [x/y] _".to_owned(), false),
+                ProjectionInput::Width { direction, digits, invalid } => {
+                    let limit = direction.edges(map).len() - 1;
+                    let text = if *invalid { format!("Use 1 to {limit}") } else { format!("1-{limit}, default 1") };
+                    (format!("Projection {}  |  {} bins ({text}): {digits}_", direction.axis(), direction.summed_axis()), !digits.is_empty())
+                }
+            };
+            let keys: &[(&str, &str)] = if matches!(input, ProjectionInput::Axis) {
+                &[("x", "project X"), ("y", "project Y"), ("Esc", "cancel")]
+            } else { &[("Enter", "apply"), ("Esc", "cancel")] };
+            self.text(0, height - 2, width, &" ".repeat(width))?;
+            self.keys(height - 2, width, keys)?;
+            return self.prompt(&prompt, editing, width, height);
+        }
+        if let Some(live) = &app.projection {
+            let arrows = if live.band.direction == Direction::X { "Up/Down" } else { "Left/Right" };
+            self.keys(height - 2, width, &[(arrows, "move"), ("+/-", "width"), ("x/y", "axis"), ("s", "PNG")])?;
+            if app.save_input.is_none() && app.notice.is_empty() {
+                let mouse = if live.follow_mouse { "pause mouse" } else { "follow mouse" };
+                return self.keys(height - 1, width, &[("Space", mouse), ("Esc", "back"), ("q", "quit")]);
+            }
+        } else if app.view.is_plot() {
             self.text(0, height - 2, width, &" ".repeat(width))?;
             let bindings: &[(&str, &str)] = if matches!(app.view, View::Plot(_)) {
                 &[("a", "aspect"), ("r", "rebin"), ("u", "undo"), ("U", "reset"), ("x/y", "log"), ("0", "linear"), ("s", "PNG")]
             } else if matches!(app.view, View::Graph(_)) {
                 &[("a", "aspect"), ("x/y", "log"), ("0", "linear"), ("s", "PNG")]
             } else {
-                &[("a", "aspect"), ("x/y/z", "log"), ("0", "linear"), ("s", "PNG")]
+                &[("a", "aspect"), ("x/y/z", "log"), ("0", "linear"), ("p", "project"), ("s", "PNG")]
             };
             self.keys(height - 2, width, bindings)?;
         }
@@ -602,7 +767,7 @@ impl Screen {
             self.prompt(&format!("Rebin group size: {input}_"), !input.is_empty(), width, height)?;
             self.text(0, height - 2, width, &" ".repeat(width))?;
             self.keys(height - 2, width, &[("Enter", "apply"), ("Esc", "cancel")])?;
-        } else if app.notice.is_empty() && matches!(app.view, View::Unsupported(_)) {
+        } else if app.notice.is_empty() && (app.view.is_plot() || matches!(app.view, View::Unsupported(_))) {
             self.keys(height - 1, width, &[("Arrows", "browse"), ("I", "info"), ("q", "quit")])?;
         } else if app.notice.is_empty() {
             let action = if app.enter_closes_group() { "close" } else { "open" };
