@@ -9,18 +9,11 @@ use crate::reader::{Graph, Heatmap, Histogram};
 use crate::ticks::AxisStyle;
 use std::env;
 
-// SplitMix64 keeps each generated case repeatable without a build dependency.
-struct Random(u64);
+#[path = "random.rs"]
+mod random;
+use random::Random;
 
 impl Random {
-    fn below(&mut self, limit: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
-        let mut n = self.0;
-        n = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        n = (n ^ (n >> 27)).wrapping_mul(0x94d049bb133111eb);
-        ((n ^ (n >> 31)) % limit as u64) as usize
-    }
-
     fn edges(&mut self, bins: usize) -> Vec<f64> {
         let scale = 10.0_f64.powi(self.below(25) as i32 - 12);
         let mut position = self.below(32) as i32 - 24;

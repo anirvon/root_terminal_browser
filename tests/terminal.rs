@@ -8,12 +8,15 @@ use std::process::{self, Command};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+#[path = "fuzz/monkey.rs"]
+mod monkey;
+
 struct Terminal {
     folder: PathBuf,
 }
 
-fn wait_until(mut done: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
+fn wait_until(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline {
         if done() { return true; }
         sleep(Duration::from_millis(20));
@@ -22,19 +25,37 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 impl Terminal {
-    fn open(test: &str, sample: &str) -> Self {
+    fn new(test: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("root-browser-test-{}-{test}", process::id()));
         fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
         let terminal = Self { folder };
-        let folder = &terminal.folder;
-        fs::create_dir(folder.join("tmp")).unwrap();
-        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(sample), folder.join("sample.root")).unwrap();
-        // Keep the shell open after the viewer exits. Otherwise tmux can stop a process that the viewer left behind.
-        let script = r#"umask 027; cd "$0" || exit 1; : > reference; HOME="$0" TMPDIR="$0/tmp" "$1" sample.root; echo $? > status; sleep 60"#;
-        let viewer = env!("CARGO_BIN_EXE_root-browser");
-        terminal.tmux(&["new-session", "-d", "-x", "104", "-y", "28", "sh", "-c", script, folder.to_str().unwrap(), viewer]);
-        terminal.tmux(&["set", "-g", "status", "off"]);
+        fs::create_dir(terminal.folder.join("tmp")).unwrap();
         terminal
+    }
+
+    fn open(test: &str, sample: &str) -> Self {
+        let terminal = Self::new(test);
+        let folder = &terminal.folder;
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(sample), folder.join("sample.root")).unwrap();
+        terminal.start("sample.root", &[]);
+        terminal
+    }
+
+    fn start(&self, sample: &str, settings: &[&str]) {
+        // Keep the shell open after the viewer exits. Otherwise tmux can stop a process that the viewer left behind.
+        let script = r#"umask 027
+            cd "$0" || exit 1
+            : > reference
+            before=$(stty -g) || exit 1
+            HOME="$0" TMPDIR="$0/tmp" env "$@"
+            result=$?
+            [ "$before" = "$(stty -g)" ] || result="Terminal settings changed"
+            echo "$result" > status
+            sleep 60"#;
+        let viewer = env!("CARGO_BIN_EXE_root-browser");
+        let session = ["new-session", "-d", "-x", "104", "-y", "28", "sh", "-c", script, self.folder.to_str().unwrap()];
+        self.tmux(&[&session[..], settings, &[viewer, sample]].concat());
+        self.tmux(&["set", "-g", "status", "off"]);
     }
 
     fn map(test: &str) -> Self {
@@ -44,8 +65,8 @@ impl Terminal {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new("tmux");
-        command.args(["-u", "-S"]).arg(self.folder.join("socket")).args(["-f", "/dev/null"]);
+        let mut command = Command::new("timeout");
+        command.args(["15s", "tmux", "-u", "-S"]).arg(self.folder.join("socket")).args(["-f", "/dev/null"]);
         command.env_remove("ROOT_BROWSER_SCREENSHOT_FG");
         command
     }
@@ -61,19 +82,23 @@ impl Terminal {
     }
 
     fn wait_for(&self, labels: &[&str]) -> String {
+        self.wait_for_frame(labels, &[], 30)
+    }
+
+    fn wait_for_frame(&self, labels: &[&str], absent: &[&str], seconds: u64) -> String {
         let mut frame = String::new();
-        let found = wait_until(|| {
+        let found = wait_until(seconds, || {
             frame = self.tmux(&["capture-pane", "-p"]);
             assert!(!self.folder.join("status").exists(), "Viewer exited while waiting for {labels:?}\n{frame}");
-            labels.iter().all(|label| frame.contains(label))
+            labels.iter().all(|label| frame.contains(label)) && absent.iter().all(|label| !frame.contains(label))
         });
-        assert!(found, "Missing {labels:?}\n{frame}");
+        assert!(found, "Expected {labels:?} without {absent:?}\n{frame}");
         frame
     }
 
     fn expect_exit(&self) {
         let mut status = String::new();
-        let exited = wait_until(|| {
+        let exited = wait_until(30, || {
             status = fs::read_to_string(self.folder.join("status")).unwrap_or_default();
             status.ends_with('\n')
         });
@@ -97,7 +122,7 @@ impl Terminal {
 
     fn cancel_export(&self, closing: bool, name: &str) {
         self.keys(&["s", "Tab", "Enter"]);
-        assert!(wait_until(|| self.exporting()), "The ROOT process did not start in TMPDIR.");
+        assert!(wait_until(30, || self.exporting()), "The ROOT process did not start in TMPDIR.");
         if closing {
             self.keys(&["q"]);
             self.wait_for(&["Saving PNG, then closing"]);

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+import json
 import os
 import re
 import shutil
@@ -259,11 +260,7 @@ def check_palette(terminal, mode, folder):
     terminal.set_scales("0")
 
 
-@contextmanager
-def viewer_session(folder, path, mode="truecolor", quit_key="q"):
-    terminal = Terminal(folder / (mode + ".sock"))
-    result = folder / (mode + ".exit")
-    result.unlink(missing_ok=True)
+def viewer_settings(mode):
     settings = MODES[mode]
     # Resolve the environment directory. The executable itself can be a symlink to the system Python.
     executable = Path(sys.executable)
@@ -274,10 +271,17 @@ def viewer_session(folder, path, mode="truecolor", quit_key="q"):
     if mode == "monochrome" and (PROJECT / ".venv/bin/python").is_file():
         # The checkout must find its own interpreter from a data directory, even without python3 on PATH.
         settings = [*settings, "ROOT_BROWSER_PYTHON=", "VIRTUAL_ENV=", "PATH="]
+    return ["-u", "NO_COLOR", "-u", "COLORTERM", f"PYTHONPATH={pythonpath}", f"ROOT_BROWSER_PYTHON={python}", *settings]
+
+
+@contextmanager
+def viewer_session(folder, path, mode="truecolor", quit_key="q"):
+    terminal = Terminal(folder / (mode + ".sock"))
+    result = folder / (mode + ".exit")
+    result.unlink(missing_ok=True)
     with unchanged_input(path):
         try:
-            terminal.tmux("new-session", "-d", "-c", str(folder), "-x", "104", "-y", "28", "env", "-u", "NO_COLOR", "-u", "COLORTERM",
-                          f"HOME={folder}", f"PYTHONPATH={pythonpath}", f"ROOT_BROWSER_PYTHON={python}", *settings, str(python),
+            terminal.tmux("new-session", "-d", "-c", str(folder), "-x", "104", "-y", "28", "env", *viewer_settings(mode), f"HOME={folder}", sys.executable,
                           str(Path(__file__).resolve()), "--in-pane", str(PROJECT / "target/release/root-browser"), str(path), str(result))
             terminal.tmux("set", "-g", "status", "off")
             yield terminal
@@ -1107,6 +1111,9 @@ def check_nested_directories(folder):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--in-pane"]:
         run_in_pane(*sys.argv[2:])
+    elif sys.argv[1:2] == ["--make-fixture"]:
+        make_fixture(Path(sys.argv[2]))
+        print(json.dumps(viewer_settings(sys.argv[3])))
     else:
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)

@@ -12,6 +12,7 @@ help:
 	@echo "Use 'make screenshots' to update the README images from the sample file."
 	@echo "Use './tools/prepare_release.sh X.Y.Z' to prepare and test a local release."
 
+release-tests: export ROOT_BROWSER_MONKEY_ALL_MODES = 1
 release-tests: unit terminal-rust terminal layout integrity fuzz monkey memory
 
 unit:
@@ -29,7 +30,7 @@ terminal: viewer
 
 terminal-rust: viewer
 	cargo test --release --locked --bin root-browser reader::tests::replaces_invalid_bytes_in_reader_replies -- --ignored --exact
-	cargo test --release --locked --test terminal -- --ignored
+	cargo test --release --locked --test terminal -- --ignored --skip monkey::session
 
 layout: viewer
 	"$(PYTHON)" tests/terminal_layout.py
@@ -46,7 +47,8 @@ fuzz-reader:
 	"$(PYTHON)" tests/fuzz_reader.py --seed $(SEED) --files $(FILES)
 
 monkey: viewer
-	"$(PYTHON)" tests/terminal_monkey.py --seed $(SEED) --steps $(STEPS)
+	ROOT_BROWSER_PYTHON="$(PYTHON)" ROOT_BROWSER_MONKEY_SEED="$(SEED)" ROOT_BROWSER_MONKEY_STEPS="$(STEPS)" ROOT_BROWSER_MONKEY_REPLAY="$(REPLAY)" \
+		cargo test --release --locked --test terminal monkey::session -- --ignored --exact --nocapture
 
 memory: viewer
 	ROOT_BROWSER_TEST_VALGRIND=1 "$(PYTHON)" tests/terminal_integrity.py

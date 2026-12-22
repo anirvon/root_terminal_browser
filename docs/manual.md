@@ -487,21 +487,23 @@ To run all checks before a release, use `make release-tests`. To see the availab
 
 The `TH2` regression tests check which bin contains the center of each terminal cell. They check the pointer position at fixed aspect ratios and the colors of adjacent cells when several bins share a cell. The terminal test moves a band across a single filled bin and compares the highlight with the X and Y projections.
 
-The input audit runs in the test process. It watches the input inode for changes and write access that ends with a close. It also watches the directory entry for removal or replacement. At the end it compares SHA-256, file identity, size, permissions, ownership, link count, and modification and change times. A read can update the access time, so the audit excludes it. Normal viewer sessions have no file watch or checksum calculation.
+The input audit runs in the test process. It watches the input inode for changes and write access that ends with a close. It also watches the directory entry for removal or replacement. At the end it compares the file contents, file identity, size, permissions, ownership, link count, and modification and change times. The Rust random input test compares the bytes directly. The Python tests compare SHA-256 checksums. A read can update the access time, so the audit excludes it. Normal viewer sessions have no file watch or checksum calculation.
 
-The default seed is 1729. A fuzz run uses 10,000 Rust cases and 100 mutated files. A monkey session sends 1,000 events. For a longer run or a different sequence, set the counts and seed.
+The default seed is 1729. A fuzz run uses 10,000 Rust cases and 100 mutated files. `make monkey` sends 1,000 events in one session. `make release-tests` runs that session and uses fresh seeds for the other three color modes. Each session prints its seed. To repeat one session, use its seed and event count.
 
 ```sh
 make fuzz SEED=731 CASES=50000 FILES=500
 make monkey SEED=731 STEPS=10000
 ```
 
-On a Rust failure, use the reported case seed with `make fuzz-render SEED=<case-seed> CASES=1`. A reader or monkey failure saves its input under `test-artifacts/` and prints the directory name. To replay a saved case, substitute its path in the applicable command.
+If a rendering test fails, use the reported case seed with `make fuzz-render SEED=<case-seed> CASES=1`. A reader or monkey failure saves its input under `test-artifacts/`. The monkey test also saves the last screen it captured and prints the replay command. To repeat a saved case, use its path in the applicable command.
 
 ```sh
 .root-browser-venv/bin/python tests/fuzz_reader.py --replay test-artifacts/reader-731-EXAMPLE
-.root-browser-venv/bin/python tests/terminal_monkey.py --replay test-artifacts/monkey-731-EXAMPLE/trace.json
+make monkey REPLAY=test-artifacts/monkey-731-EXAMPLE/trace.json
 ```
+
+The Rust test can replay JSON traces from the Python test. To repeat an old session, use its trace. The same seed gives a different sequence in Rust.
 
 Git excludes the build directory, local Python environments, failure artifacts, and ROOT or PNG files generated in the project root. The tests use the sample files in `examples/` and the regression files in `tests/data/`. They create other ROOT files in temporary directories. To regenerate the regression files, run `root -l -b -q tests/data/make_awkward.C` from the project directory.
 

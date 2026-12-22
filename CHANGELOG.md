@@ -1,5 +1,10 @@
 # Release history
 
+## Unreleased
+
+- Run the random terminal test in Rust with `make monkey`. Use `make monkey REPLAY=path/to/trace.json` to repeat a saved session, including a session from the Python test.
+- Test all four color modes in `make release-tests`. Keep the default seed for the first session and use fresh seeds for the other three.
+
 ## 0.5.4
 
 - Save PNG files when the file system rejects both the rename and the hard link between directories. The browser still protects existing files and symbolic links.
