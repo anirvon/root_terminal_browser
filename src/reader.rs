@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 
@@ -137,8 +137,8 @@ pub enum Reply {
 pub struct Reader {
     child: Child,
     input: BufWriter<ChildStdin>,
-    pub replies: Receiver<io::Result<Reply>>,
-    _temp: Option<TempDir>,
+    replies: Receiver<io::Result<Reply>>,
+    canvas_dir: Option<TempDir>,
 }
 
 // The viewer owns the workspace so it can remove interrupted PyROOT exports.
@@ -274,8 +274,6 @@ impl Reader {
         if env::var_os("OPENBLAS_NUM_THREADS").is_none() {
             command.env("OPENBLAS_NUM_THREADS", "1");
         }
-        let temp = TempDir::create(&env::temp_dir()).or_else(|_| TempDir::create(Path::new("/tmp"))).ok();
-        if let Some(dir) = &temp { command.env("TMPDIR", dir.path()); }
         let mut child = command
             .process_group(0)
             .args(["-u", "-c", concat!("import sys\nsys.path[:] = [p for p in sys.path if p]\n", include_str!("export_png.py"), "\n",
@@ -298,7 +296,15 @@ impl Reader {
                 if sender.send(reply).is_err() || wake.wake().is_err() || stopped { return; }
             }
         });
-        Ok(Self { child, input, replies, _temp: temp })
+        Ok(Self { child, input, replies, canvas_dir: None })
+    }
+
+    pub fn try_recv(&mut self) -> Result<io::Result<Reply>, TryRecvError> {
+        let reply = self.replies.try_recv()?;
+        // Only one request is active. The PNG bytes are in memory when the reply arrives.
+        // On a read error, stop the process group in Drop before removing its workspace.
+        if reply.is_ok() { self.canvas_dir = None; }
+        Ok(reply)
     }
 
     pub fn request(&mut self, op: &str, path: &[usize]) -> io::Result<()> {
@@ -314,6 +320,24 @@ impl Reader {
         serde_json::to_writer(&mut self.input, request)?;
         self.input.write_all(b"\n")?;
         self.input.flush()
+    }
+
+    pub fn send_canvas(&mut self, request: &impl Serialize) -> io::Result<()> {
+        #[derive(Serialize)]
+        struct Export<'a, T> {
+            workspace: &'a Path,
+            #[serde(flatten)]
+            request: &'a T,
+        }
+
+        // An idle viewer can outlive the system's temporary files. Use a fresh directory for each native export.
+        // The workspace path must be valid UTF-8 before we start writing the JSON request.
+        let temp = env::temp_dir();
+        let parent = temp.to_str().filter(|path| !path.is_empty()).unwrap_or("/tmp");
+        let dir = TempDir::create(Path::new(parent)).or_else(|_| TempDir::create(Path::new("/tmp")))?;
+        self.send(&Export { workspace: dir.path(), request })?;
+        self.canvas_dir = Some(dir);
+        Ok(())
     }
 }
 

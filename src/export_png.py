@@ -5,10 +5,8 @@ from pathlib import Path
 import json
 import math
 import os
-import re
 import subprocess
 import sys
-import tempfile
 from fractions import Fraction
 
 
@@ -22,16 +20,11 @@ def aspect_size(width, height, aspect):
     return round(width), round(height)
 
 
-def terminal_image(frame, screenshot=False):
+def terminal_image(frame, foreground):
     import pyte
     from PIL import Image, ImageDraw, ImageFont
     from pyte import graphics
 
-    foreground = "#e5e5e5"
-    if screenshot:
-        foreground = os.environ.get("ROOT_BROWSER_SCREENSHOT_FG", foreground)
-        if not re.fullmatch(r"#[0-9a-fA-F]{6}", foreground):
-            raise ValueError("Set ROOT_BROWSER_SCREENSHOT_FG to a color such as '#21FF21'.")
     screen = pyte.Screen(frame["columns"], frame["rows"])
     pyte.Stream(screen).feed(frame["ansi"])
     try:
@@ -96,14 +89,15 @@ def canvas_image(request, script):
 
     # ROOT graphics can write native diagnostics and uses process-wide graphics state.
     # Keep its output separate from the reader's JSON stream.
-    with tempfile.TemporaryDirectory() as folder:
-        run = subprocess.run([sys.executable, "-c", script], cwd=folder, input=json.dumps(request), text=True, capture_output=True)
-        path = Path(folder) / "canvas.png"
-        if run.returncode or not path.is_file():
-            details = (run.stderr or run.stdout).strip().splitlines()
-            raise ValueError(details[-1] if details else f"ROOT could not write the canvas (exit {run.returncode}).")
-        with Image.open(path) as source:
-            image = source.convert("RGB")
+    folder = Path(request["workspace"]).absolute()
+    run = subprocess.run([sys.executable, "-c", script], cwd=folder, env=dict(os.environ, TMPDIR=str(folder)),
+                         input=json.dumps(request), text=True, capture_output=True)
+    path = folder / "canvas.png"
+    if run.returncode or not path.is_file():
+        details = (run.stderr or run.stdout).strip().splitlines()
+        raise ValueError(details[-1] if details else f"ROOT could not write the canvas (exit {run.returncode}).")
+    with Image.open(path) as source:
+        image = source.convert("RGB")
     if "graph" in request:
         graph = request["graph"]
         count = len(graph["x"])
@@ -126,7 +120,7 @@ def render_png(request, canvas_script):
     from PIL.PngImagePlugin import PngInfo
 
     if "frame" in request:
-        image, description = terminal_image(request["frame"], screenshot=request.get("screenshot", False))
+        image, description = terminal_image(request["frame"], request["foreground"])
         title = request["name"]
     else:
         image, description = canvas_image(request, canvas_script)

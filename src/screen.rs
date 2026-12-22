@@ -822,7 +822,7 @@ impl Screen {
         if app.file_info.is_some() {
             if app.notice.is_empty() { return self.footer(width, height, &[("Up/Down", "scroll"), ("Backspace/Esc", "back")]); }
             self.follow(Focus::Notice, 0, height - 1);
-            return self.text(1, height - 1, width - 2, &app.notice);
+            return self.notice(&app.notice, width, height);
         }
         if let Some(input) = &app.projection_input {
             let View::Map(map) = &app.view else { return Ok(()) };
@@ -884,9 +884,19 @@ impl Screen {
             let action = if app.enter_closes_group() { "close" } else { "open" };
             self.footer(width, height, &[("Arrows", "browse"), ("Enter", action), ("I", "info")])?;
         } else {
-            self.text(1, height - 1, width - 2, &app.notice)?;
+            self.notice(&app.notice, width, height)?;
         }
         Ok(())
+    }
+
+    fn notice(&mut self, text: &str, width: usize, height: usize) -> io::Result<()> {
+        // Keep the message and the last part of a long output path visible together.
+        if let Some(index) = text.find(" /") {
+            let (message, path) = text.split_at(index + 1);
+            let path = fit_path(path, (width - 2).saturating_sub(message.width()));
+            return self.text(1, height - 1, width - 2, &format!("{message}{path}"));
+        }
+        self.text(1, height - 1, width - 2, text)
     }
 
     fn prompt(&mut self, text: &str, editing: bool, width: usize, height: usize) -> io::Result<()> {

@@ -57,6 +57,21 @@ void make_awkward() {
     painted.Write();
     painted.Close();
 
+    // ROOT paints the multigraph title above the two graphs. Each graph has a different title.
+    TCanvas scans("scans", "Scans");
+    TMultiGraph graphs("graphs", "Two scans;Time [ns];Counts");
+    double other[] = {100, 300, 600, 850};
+    auto first = new TGraph(4, x, y);
+    auto second = new TGraph(4, x, other);
+    first->SetNameTitle("A", "Channel A;Time [ns];Counts");
+    second->SetNameTitle("B", "Channel B;Time [ns];Counts");
+    graphs.Add(first);
+    graphs.Add(second);
+    graphs.Draw("AP");
+    scans.Update();
+    scans.Write();
+    scans.Close();
+
     // Put 100 entries at each integer from 0 to 60.
     TTree counts("counts", "Counts");
     int n;

@@ -350,6 +350,7 @@ def canvas_preview(canvas, nodes, cells=250_000, objects=512, depth=16):
                     if classname == "TPad":
                         children.append((item, node["name"]))
                     elif classname == "TMultiGraph" and group.classname != "TMultiGraph":
+                        titles.add(item.member("fTitle").split(";", 1)[0])
                         collect(item, drawing_nodes(item, objects + 1))
                     elif classname == "TLegend":
                         legends.append(item)

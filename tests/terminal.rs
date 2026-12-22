@@ -94,6 +94,21 @@ impl Terminal {
         let temp = self.folder.join("tmp");
         fs::read_dir("/proc").unwrap().flatten().any(|p| fs::read_link(p.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(&temp)))
     }
+
+    fn cancel_export(&self, closing: bool, name: &str) {
+        self.keys(&["s", "Tab", "Enter"]);
+        assert!(wait_until(|| self.exporting()), "The ROOT process did not start in TMPDIR.");
+        if closing {
+            self.keys(&["q"]);
+            self.wait_for(&["Saving PNG, then closing"]);
+        }
+        self.keys(&["C-c"]);
+        self.expect_exit();
+        assert!(!self.exporting(), "ROOT is still running.");
+        let mut files = fs::read_dir(self.folder.join("tmp")).unwrap();
+        assert!(files.next().is_none(), "An export left temporary files.");
+        assert!(!self.folder.join(name).exists());
+    }
 }
 
 impl Drop for Terminal {
@@ -153,6 +168,11 @@ fn painted_frames_and_titles_do_not_hide_a_missing_annotation() {
     terminal.keys(&["Enter", "Down"]);
     let annotated = terminal.wait_for(&["> + annotated;1", "Canvas preview"]);
     assert!(annotated.contains("Omitted TPaveText") && !annotated.contains("TFrame"), "{annotated}");
+    terminal.keys(&["Down"]);
+    let scans = terminal.wait_for(&["> + scans;1", "Canvas preview", "* A", "o B"]);
+    assert!(!scans.contains("Omitted"), "{scans}");
+    terminal.keys(&["Enter"]);
+    terminal.wait_for(&["> - scans;1", "graphs [TMultiGraph]", "title [TPaveText]"]);
 }
 
 #[test]
@@ -201,8 +221,18 @@ fn q_is_ordinary_input_in_every_prompt() {
     }
     terminal.keys(&["Down"]);
     terminal.wait_for(&["> # large;1", "4 bins"]);
-    terminal.keys(&["r", "q", "2"]);
-    terminal.wait_for(&["Rebin group size: 2_"]);
+    terminal.keys(&["i"]);
+    let original = terminal.wait_for(&["[i] Hide stats", "Mean", "Std Dev", "4 bins", "Underflow"]);
+    terminal.keys(&["C-q", "M-q", "C-s", "C-z", "M-x", "r", "q", "3"]);
+    terminal.wait_for(&["Rebin group size: 3_"]);
+    terminal.keys(&["Escape"]);
+    assert_eq!(terminal.wait_for(&["Arrows browse"]), original);
+    terminal.keys(&["r", "0", "Enter"]);
+    terminal.wait_for(&["Use a group size", "4 bins"]);
+    terminal.keys(&["r", "3"]);
+    terminal.wait_for(&["Rebin group size: 3_"]);
+    terminal.keys(&["Escape"]);
+    assert_eq!(terminal.wait_for(&["Arrows browse"]), original);
 }
 
 #[test]
@@ -234,8 +264,24 @@ fn quitting_finishes_each_kind_of_save() {
 #[ignore = "Needs tmux and the Python reader."]
 fn a_failed_save_keeps_the_viewer_open() {
     let terminal = Terminal::map("failed");
-    terminal.keys(&["s", "sample.root", "Enter", "q"]);
-    terminal.wait_for(&["File exists", "3x2 bins"]);
+    terminal.keys(&["s", "quiet plots", "Enter"]);
+    terminal.wait_for(&["Saved ", "quiet plots/map-terminal.png"]);
+    let long_path = terminal.folder.join("plots".repeat(20));
+    fs::create_dir(&long_path).unwrap();
+    let file = long_path.join("sample.root");
+    fs::copy(terminal.folder.join("sample.root"), &file).unwrap();
+    terminal.keys(&["s"]);
+    terminal.tmux(&["send-keys", "-l", file.to_str().unwrap()]);
+    terminal.keys(&["Enter", "q"]);
+    let frame = terminal.wait_for(&["File exists", "3x2 bins", "COLZ  Map"]);
+    assert!(frame.lines().any(|line| line.contains("File exists") && line.contains("/sample.root")), "{frame}");
+    terminal.keys(&["s"]);
+    terminal.wait_for(&["PNG directory", "quiet plots]_"]);
+    terminal.keys(&["Escape"]);
+    terminal.wait_for(&["Arrows browse"]);
+    terminal.keys(&["s", "Enter"]);
+    terminal.wait_for(&["Saved ", "quiet plots/map-terminal-2.png"]);
+    terminal.check_png("quiet plots/map-terminal-2.png");
     terminal.keys(&["q"]);
     terminal.expect_exit();
 }
@@ -245,17 +291,22 @@ fn a_failed_save_keeps_the_viewer_open() {
 fn ctrl_c_stops_a_root_export() {
     for closing in [false, true] {
         let terminal = Terminal::map("interrupt");
-        terminal.keys(&["s", "Tab", "Enter"]);
-        assert!(wait_until(|| terminal.exporting()), "The ROOT process did not start.");
-        if closing {
-            terminal.keys(&["q"]);
-            terminal.wait_for(&["Saving PNG, then closing"]);
-        }
-        terminal.keys(&["C-c"]);
-        terminal.expect_exit();
-        assert!(!terminal.exporting(), "ROOT is still running.");
-        let mut files = fs::read_dir(terminal.folder.join("tmp")).unwrap();
-        assert!(files.next().is_none(), "An export left temporary files.");
-        assert!(!terminal.folder.join("map.png").exists());
+        terminal.cancel_export(closing, "map.png");
     }
+}
+
+#[test]
+#[ignore = "Needs tmux, the Python reader and ROOT."]
+fn root_exports_survive_temporary_directory_cleanup() {
+    let terminal = Terminal::map("cleaned");
+    for name in ["map.png", "map-2.png"] {
+        terminal.keys(&["s", "Tab", "Enter"]);
+        terminal.wait_for(&["Saved ", name]);
+        terminal.check_png(name);
+        // The system can remove empty temporary directories while the viewer is idle.
+        for entry in fs::read_dir(terminal.folder.join("tmp")).unwrap() {
+            fs::remove_dir(entry.unwrap().path()).unwrap();
+        }
+    }
+    terminal.cancel_export(false, "map-3.png");
 }

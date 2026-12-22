@@ -93,7 +93,7 @@ fn browse(path: &Path) -> io::Result<()> {
     let mut opening_notice = None;
     let listing = loop {
         if signals.pending().any(|s| matches!(s, SIGTERM | SIGHUP | SIGINT)) { return Ok(()); }
-        match reader.replies.try_recv() {
+        match reader.try_recv() {
             Ok(reply) => break reply?,
             Err(TryRecvError::Disconnected) => return Err(reader_stopped()),
             Err(TryRecvError::Empty) => (),
@@ -130,7 +130,7 @@ fn browse(path: &Path) -> io::Result<()> {
             let new_size = terminal::size()?;
             if size != new_size { size = new_size; redraw = true; }
         }
-        match reader.replies.try_recv() {
+        match reader.try_recv() {
             Ok(reply) => {
                 let saved = app.receive(reply?, &mut reader)?;
                 if quit_after_save && saved { break; }

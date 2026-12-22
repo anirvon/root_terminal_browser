@@ -327,28 +327,17 @@ def check(folder, path, mode):
         terminal.keys("i")
         terminal.wait_for("[i] Hide stats", "Mean", "Std Dev")
         if mode == "truecolor":
-            check_controls(terminal, folder, path)
+            check_controls(terminal, folder)
             check_aspect(terminal, folder)
         check_palette(terminal, mode, folder)
 
 
-def check_controls(terminal, folder, path):
+def check_controls(terminal, folder):
     import numpy as np
     from PIL import Image
 
     keys, wait_for, tmux = terminal.keys, terminal.wait_for, terminal.tmux
     destination = folder / "quiet plots"
-    original = wait_for("5 bins", "Underflow")
-    keys("C-q", "M-q", "C-s", "C-z", "M-x", "r", "q", "3")
-    wait_for("Rebin group size: 3_")
-    keys("Escape")
-    assert wait_for("Arrows browse", absent=("Rebin group size",)) == original
-    keys("r", "0", "Enter")
-    wait_for("Use a group size", "5 bins")
-    keys("r", "3")
-    wait_for("Rebin group size: 3")
-    keys("Escape")
-    wait_for("5 bins", "Arrows browse", absent=("Rebin group size",))
     keys("r", "2", "Enter", "y", "s", "Tab", "Enter")
     wait_for("Saved ", "first.png", "2 bins", "Overflow 9", timeout=90)
     keys("r", "2", "Enter")
@@ -381,14 +370,6 @@ def check_controls(terminal, folder, path):
         # The zero bin in the lower left occupies the most empty space on these logarithmic axes.
         assert changes[shown.height // 2:, :shown.width // 2].any()
         assert not changes[:shown.height // 2].any() and not changes[:, shown.width // 2:].any()
-    keys("s")
-    tmux("send-keys", "-l", str(path))
-    keys("Enter")
-    wait_for("File exists", "COLZ  response")
-    keys("s")
-    wait_for("PNG directory")
-    keys("Escape")
-    wait_for("Arrows browse")
     keys("Down")
     wait_for("> - events;1", "50 entries, 2 branches", ". energy", ". channel")
     keys("Down", "Down", "Up", "Down")

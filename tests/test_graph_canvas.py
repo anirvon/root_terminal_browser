@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -42,7 +43,9 @@ class GraphCanvasTest(unittest.TestCase):
                      x=[4.], y=[5.], ex_low=[1.], ex_high=[4.], ey_low=[3.], ey_high=[2.], skipped=0)
         axes = [dict(low=0, high=10, log=False)] * 2
         request = dict(name="scan;1", graph=graph, axes=axes, stats_box=None)
-        with Image.open(export_png.render_png(request, Path(root_canvas.__file__).read_text())) as image:
+        with tempfile.TemporaryDirectory() as folder:
+            png = export_png.render_png(dict(request, workspace=folder), Path(root_canvas.__file__).read_text())
+        with Image.open(png) as image:
             self.assertEqual(image.info["Title"], graph["title"])
             self.assertIn("1 point", image.info["Description"])
             x, y = data_coordinates(image, axes)
@@ -56,7 +59,8 @@ class GraphCanvasTest(unittest.TestCase):
                      ey_low=[1., 0.], ey_high=[1., 0.], skipped=0)
         axes = [dict(low=0, high=10, log=False), dict(low=-5, high=5, log=False)]
         request = dict(name="profile;1", graph=graph, axes=axes, stats_box=None)
-        image, description = export_png.canvas_image(request, Path(root_canvas.__file__).read_text())
+        with tempfile.TemporaryDirectory() as folder:
+            image, description = export_png.canvas_image(dict(request, workspace=folder), Path(root_canvas.__file__).read_text())
         self.assertEqual(description, "TProfile   Bins 3   Occupied 2   Entries 8")
         x, y = data_coordinates(image, axes)
         self.assertTrue(np.all((np.abs(x - 2) < 0.1) | (np.abs(x - 8) < 0.1)))

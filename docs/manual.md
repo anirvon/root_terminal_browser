@@ -371,6 +371,8 @@ The default output directory is your home directory. To select a different direc
 
 The PNG gets the same permissions as a new file in that directory. These permissions depend on your `umask` and the default access control list of the directory.
 
+Some file systems prevent the browser from moving the completed PNG or making a hard link between directories. If both operations fail for this reason, the browser writes the PNG directly to a new file. Wait for the `Saved` message before you open the file. If the browser cannot write the file, the status line shows the error and the destination directory.
+
 Press `q` after Enter to quit when the save succeeds. If the save fails, the browser stays open and shows the error. To cancel an export and quit immediately, press Ctrl+C.
 
 ### Capture the full browser
@@ -476,7 +478,7 @@ To run all checks before a release, use `make release-tests`. To see the availab
 | --- | --- |
 | `make unit` | Rust and Python tests for ROOT keys, bins, graph points, errors, statistics, and tree branches. The reader also checks each object in the full sample file. |
 | `make terminal` | Keyboard controls, color modes, branch selection, saved canvas navigation, live projections, saved and live profiles, asymmetric error bars, the link for unsupported objects, terminal restoration, screenshots, and both plot exports. |
-| `make terminal-rust` | Rust tests for invalid UTF-8, object names and cycles, log plots with several layers, canvas titles, integer bins, large counts, prompt input, PNG permissions, and exit during a save. |
+| `make terminal-rust` | Rust tests for invalid UTF-8, object names and cycles, log plots with several layers, canvas titles, integer bins, large counts, prompt input, PNG permissions, failed saves, temporary directory cleanup, and exit during a save. |
 | `make layout` | Cell positions of axes, tick labels, the palette, statistics boxes, and controls. The matrix covers TH1D and TH2D, all log-axis combinations, three aspect settings, four color modes, and six terminal sizes. Additional cases check long labels, wide characters, prompts during resize, and scrolling at 24×8 and 12×4. |
 | `make integrity` | Input file integrity during navigation, rebinning, changes to the view, export, an export error, normal exit, Ctrl+C, and a failed open. The test uses writable and read-only files and opens them through a symbolic link. |
 | `make fuzz` | Random bin contents, edges, rebin factors, axis settings, and plot dimensions in Rust. The Python reader receives random bytes, truncated and mutated ROOT files, and valid and invalid object paths. Each reader process has limits on time, memory, and output size. |

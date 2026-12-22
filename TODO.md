@@ -1,5 +1,17 @@
 # ROOT browser priorities
 
+## Move work from Python to Rust
+
+- [x] Select the PNG file name, protect existing files, and write the PNG in Rust.
+- [x] Create and remove the temporary directory for each ROOT export in Rust. Check the screenshot text color in Rust.
+- [x] Move the terminal tests for rebin prompts and failed saves to Rust.
+- [ ] Move the remaining keyboard and navigation tests from `tests/terminal_views.py` to `tests/terminal.rs` in small groups. Check the same screen text after each key sequence.
+- [ ] Move terminal layout and resize checks to Rust. Keep the tests that inspect PNG pixels with Pillow.
+- [ ] Move the random keyboard test to Rust. Keep the case seed and the command that repeats a failed test.
+- [ ] Move PNG descriptions to Rust. Compare the text for histograms, graphs, and profiles before you remove the Python code.
+
+Keep uproot for file access and PyROOT for native canvas drawing while you move these tasks.
+
 ## Saved canvases
 
 - [x] Open a saved `TCanvas` as a group. Let the user open each `TPad` and select its histograms and graphs.

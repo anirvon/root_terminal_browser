@@ -1,5 +1,13 @@
 # Release history
 
+## 0.5.4
+
+- Save PNG files when the file system rejects both the rename and the hard link between directories. The browser still protects existing files and symbolic links.
+- Show the destination directory if the browser cannot write a PNG. Keep the end of a long path visible.
+- Create a temporary directory for each ROOT export. You can save again after the system removes old temporary directories.
+- In a saved canvas, recognize the title that ROOT adds to a `TMultiGraph`. List other text boxes that the preview cannot show.
+- Rust now manages temporary directories for ROOT exports and checks the screenshot text color. The Rust terminal tests also check rebin prompts and retries after a save fails.
+
 ## 0.5.3
 
 - Open objects with a slash or an invalid UTF-8 byte in the key name. The browser shows each invalid byte as `?` in names, titles, and labels.
