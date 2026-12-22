@@ -7,17 +7,6 @@ import math
 import os
 import subprocess
 import sys
-from fractions import Fraction
-
-
-def aspect_size(width, height, aspect):
-    # Use whole multiples for common ratios. For other ratios, round to the nearest pixel.
-    ratio = Fraction(aspect).limit_denominator(128)
-    w, h = ratio.numerator, ratio.denominator
-    if max(w, h) <= 128 and w > 0 and math.isclose(w / h, aspect, rel_tol=1e-12):
-        multiple = math.ceil(max(width / w, height / h))
-        return w * multiple, h * multiple
-    return round(width), round(height)
 
 
 def terminal_image(frame, foreground):
@@ -63,14 +52,20 @@ def terminal_image(frame, foreground):
             image.paste(tiles[key], ((x - left) * width, (y - top) * height))
     aspect = frame.get("aspect")
     if aspect is not None:
+        ratio = aspect["ratio"]
         displayed_width = max(1, round((right - left) * height * frame["cell_aspect"]))
-        outer_width = max(displayed_width, image.height * aspect)
-        outer_height = max(image.height, displayed_width / aspect)
-        if outer_width * outer_height > 64_000_000:
+        outer_width = max(displayed_width, image.height * ratio)
+        outer_height = max(image.height, displayed_width / ratio)
+        if aspect["units"]:
+            w, h = aspect["units"]
+            multiple = math.ceil(max(outer_width / w, outer_height / h))
+            outer_width, outer_height = w * multiple, h * multiple
+        # Padding and rounding can take the final image over the pixel limit.
+        if outer_width * outer_height > 64_000_000 or round(outer_width) * round(outer_height) > 64_000_000:
             raise ValueError("This terminal size and aspect ratio exceed the PNG pixel limit.")
         if displayed_width != image.width:
             image = image.resize((displayed_width, image.height), Image.Resampling.LANCZOS)
-        padded = Image.new("RGB", aspect_size(outer_width, outer_height, aspect))
+        padded = Image.new("RGB", (round(outer_width), round(outer_height)))
         padded.paste(image, ((padded.width - image.width) // 2, (padded.height - image.height) // 2))
         image = padded
     return image, "\n".join(lines)
@@ -79,13 +74,8 @@ def terminal_image(frame, foreground):
 def canvas_image(request, script):
     from PIL import Image
 
-    aspect = request.get("aspect")
-    if aspect is not None:
-        long_side = min(4096, max(1350, 256 * max(aspect, 1 / aspect)))
-        w, h = (long_side, long_side / aspect) if aspect >= 1 else (long_side * aspect, long_side)
-        if min(w, h) < 128:
-            raise ValueError("The requested ratio leaves too few pixels for the ROOT axes. Select a less extreme ratio.")
-        request["canvas_size"] = aspect_size(w, h, aspect)
+    if request["canvas_size"] is None:
+        raise ValueError("The requested ratio leaves too few pixels for the ROOT axes. Select a less extreme ratio.")
 
     # ROOT graphics can write native diagnostics and uses process-wide graphics state.
     # Keep its output separate from the reader's JSON stream.
@@ -97,23 +87,7 @@ def canvas_image(request, script):
         details = (run.stderr or run.stdout).strip().splitlines()
         raise ValueError(details[-1] if details else f"ROOT could not write the canvas (exit {run.returncode}).")
     with Image.open(path) as source:
-        image = source.convert("RGB")
-    if "graph" in request:
-        graph = request["graph"]
-        count = len(graph["x"])
-        if graph["classname"] == "TProfile":
-            profile = graph["profile"]
-            return image, f"TProfile   Bins {len(profile['edges']) - 1}   Occupied {count}   Entries {profile['entries']:g}"
-        points = "1 point" if count == 1 else f"{count} points"
-        return image, f"{graph['classname']}   {points}   Non-finite {graph['skipped']}"
-    h = request["histogram"]
-    if "x_edges" in h:
-        stats = f"{len(h['x_edges']) - 1} × {len(h['y_edges']) - 1} bins   Entries {h['entries']:g}"
-    else:
-        stats = f"{len(h['values'])} bins   Entries {h['entries']:g}   Underflow {h['underflow']:g}   Overflow {h['overflow']:g}"
-        if h["finite"] is not None:
-            stats += f"   Finite {h['finite']}   Non-finite {h['skipped']}"
-    return image, stats
+        return source.convert("RGB")
 
 
 def render_png(request, canvas_script):
@@ -123,7 +97,8 @@ def render_png(request, canvas_script):
         image, description = terminal_image(request["frame"], request["foreground"])
         title = request["name"]
     else:
-        image, description = canvas_image(request, canvas_script)
+        image = canvas_image(request, canvas_script)
+        description = request["description"]
         title = (request["graph"] if "graph" in request else request["histogram"])["title"]
     metadata = PngInfo()
     metadata.add_itxt("Title", title)

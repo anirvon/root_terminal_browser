@@ -42,12 +42,13 @@ class GraphCanvasTest(unittest.TestCase):
         graph = dict(classname="TGraphAsymmErrors", title="Detector scan", x_label="Time [ns]", y_label="Signal [mV]", styles=[style, style],
                      x=[4.], y=[5.], ex_low=[1.], ex_high=[4.], ey_low=[3.], ey_high=[2.], skipped=0)
         axes = [dict(low=0, high=10, log=False)] * 2
-        request = dict(name="scan;1", graph=graph, axes=axes, stats_box=None)
+        request = dict(name="scan;1", graph=graph, axes=axes, stats_box=None, canvas_size=(1350, 825),
+                       description="TGraphAsymmErrors   1 point   Non-finite 0")
         with tempfile.TemporaryDirectory() as folder:
             png = export_png.render_png(dict(request, workspace=folder), Path(root_canvas.__file__).read_text())
         with Image.open(png) as image:
             self.assertEqual(image.info["Title"], graph["title"])
-            self.assertIn("1 point", image.info["Description"])
+            self.assertEqual(image.info["Description"], request["description"])
             x, y = data_coordinates(image, axes)
             np.testing.assert_allclose([x.min(), x.max(), y.min(), y.max()], [3., 8., 2., 7.], atol=0.05)
 
@@ -58,10 +59,9 @@ class GraphCanvasTest(unittest.TestCase):
                      profile=dict(edges=[0, 4, 6, 10], entries=8), x=[2., 8.], y=[0., 2.], ex_low=[0., 0.], ex_high=[0., 0.],
                      ey_low=[1., 0.], ey_high=[1., 0.], skipped=0)
         axes = [dict(low=0, high=10, log=False), dict(low=-5, high=5, log=False)]
-        request = dict(name="profile;1", graph=graph, axes=axes, stats_box=None)
+        request = dict(name="profile;1", graph=graph, axes=axes, stats_box=None, canvas_size=(1350, 825))
         with tempfile.TemporaryDirectory() as folder:
-            image, description = export_png.canvas_image(dict(request, workspace=folder), Path(root_canvas.__file__).read_text())
-        self.assertEqual(description, "TProfile   Bins 3   Occupied 2   Entries 8")
+            image = export_png.canvas_image(dict(request, workspace=folder), Path(root_canvas.__file__).read_text())
         x, y = data_coordinates(image, axes)
         self.assertTrue(np.all((np.abs(x - 2) < 0.1) | (np.abs(x - 8) < 0.1)))
         np.testing.assert_allclose([y[x < 4].min(), y[x < 4].max(), y[x > 6].mean()], [-1., 1., 2.], atol=0.05)

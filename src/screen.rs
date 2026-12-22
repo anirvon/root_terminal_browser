@@ -1,5 +1,5 @@
 use crate::browser::{entry_count, Browser, Scales, StatsBox, View};
-use crate::export::{Frame, SaveMode};
+use crate::export::{Frame, PngAspect, SaveMode};
 use crate::graph::graph_chart;
 use crate::heatmap::{map_axes, map_band, map_grid, palette_level, stats_corner, MapAxis, Palette};
 use crate::live::{Band, Operation};
@@ -206,6 +206,7 @@ impl Screen {
         let (crop, aspect) = if mode == SaveMode::Screenshot {
             ([0, 0, usize::from(columns), usize::from(rows)], None)
         } else { (self.plot_bounds?, self.aspect) };
+        let aspect = aspect.map(PngAspect::new);
         Some(Frame { columns, rows, ansi: String::from_utf8_lossy(&self.out).into_owned(), crop, aspect, cell_aspect: self.cell_aspect })
     }
 

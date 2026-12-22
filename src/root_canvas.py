@@ -105,7 +105,7 @@ def draw(request):
     is_map = len(axes) == 3
     name = request["name"]
     aspect = request.get("aspect")
-    width, height = request.get("canvas_size", (1350, 825))
+    width, height = request["canvas_size"]
     canvas = ROOT.TCanvas("root_browser_canvas", "", width, height)
     canvas.SetCanvasSize(width, height)
     canvas.SetLogx(axes[0]["log"])

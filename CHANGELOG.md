@@ -1,7 +1,9 @@
 # Release history
 
-## Unreleased
+## 0.5.5
 
+- Rust now prepares the PNG descriptions and image dimensions for ROOT plots. The terminal renderer uses the same integer aspect ratios and measures its font to set the final image size.
+- Check the 64 million pixel limit after padding and rounding the dimensions of a terminal plot.
 - Run the random terminal test in Rust with `make monkey`. Use `make monkey REPLAY=path/to/trace.json` to repeat a saved session, including a session from the Python test.
 - Test all four color modes in `make release-tests`. Keep the default seed for the first session and use fresh seeds for the other three.
 

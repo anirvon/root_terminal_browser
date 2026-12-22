@@ -28,9 +28,9 @@ class HistogramCanvasTest(unittest.TestCase):
                     edges=list(range(11)), values=[0] * 8 + [100, 0], sumw2=[], underflow=0, overflow=0, entries=100, finite=None)
         axes = [dict(low=0, high=10, log=False), dict(low=0, high=100, log=False)]
         stats = dict(fields=[["Entries", "100"], ["Mean", "8.5"], ["Std Dev", "0"]])
-        request = dict(name="energy;1", histogram=hist, axes=axes, stats_box=stats)
+        request = dict(name="energy;1", histogram=hist, axes=axes, stats_box=stats, canvas_size=(1350, 825))
         with tempfile.TemporaryDirectory() as folder:
-            image, _ = export_png.canvas_image(dict(request, workspace=folder), Path(root_canvas.__file__).read_text())
+            image = export_png.canvas_image(dict(request, workspace=folder), Path(root_canvas.__file__).read_text())
         pixels = np.asarray(image.convert("L"))
         # The peak spans 8% of the canvas width. ROOT adds a 5% margin above it.
         w, h = image.size

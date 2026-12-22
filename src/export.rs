@@ -11,12 +11,45 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize)]
+pub struct PngAspect {
+    ratio: f64,
+    units: Option<[u32; 2]>,
+}
+
+impl PngAspect {
+    pub fn new(ratio: f64) -> Self {
+        // Both renderers use whole multiples of small ratios. The first match is the reduced fraction.
+        let units = (1..=128).find_map(|h| {
+            let w = (ratio * f64::from(h)).round();
+            let candidate = w / f64::from(h);
+            let close = (candidate - ratio).abs() <= 1e-12 * candidate.max(ratio);
+            ((1.0..=128.0).contains(&w) && close).then_some([w as u32, h])
+        });
+        Self { ratio, units }
+    }
+}
+
+fn canvas_size(aspect: Option<f64>) -> Option<[u32; 2]> {
+    let Some(ratio) = aspect else { return Some([1350, 825]) };
+    let long = (256.0 * ratio.max(1.0 / ratio)).clamp(1350.0, 4096.0);
+    let (width, height) = if ratio >= 1.0 { (long, long / ratio) } else { (long * ratio, long) };
+    if width.min(height) < 128.0 { return None; }
+    if let Some([w, h]) = PngAspect::new(ratio).units {
+        let multiple = (width / f64::from(w)).max(height / f64::from(h)).ceil() as u32;
+        return Some([w * multiple, h * multiple]);
+    }
+    // Rust 1.75 rounds a half up. Keep the previous nearest-even result for a half pixel.
+    let pixels = |x: f64| if x.fract() == 0.5 && x as u32 % 2 == 0 { x as u32 } else { x.round() as u32 };
+    Some([pixels(width), pixels(height)])
+}
+
+#[derive(Serialize)]
 pub struct Frame {
     pub columns: u16,
     pub rows: u16,
     pub ansi: String,
     pub crop: [usize; 4],
-    pub aspect: Option<f64>,
+    pub aspect: Option<PngAspect>,
     pub cell_aspect: f64,
 }
 
@@ -47,6 +80,43 @@ enum Content<'a> {
     Graph(&'a Graph),
 }
 
+// ROOT PNG descriptions use six significant digits. Rounding can change the exponent.
+fn png_number(value: f64) -> String {
+    let scientific = format!("{value:.5e}");
+    let Some((mantissa, exponent)) = scientific.split_once('e') else { return scientific.to_ascii_lowercase() };
+    let exponent: i32 = exponent.parse().unwrap();
+    if !(-4..6).contains(&exponent) {
+        let digits = mantissa.trim_end_matches('0').trim_end_matches('.');
+        return format!("{digits}e{exponent:+03}");
+    }
+    let decimals = (5 - exponent) as usize;
+    let fixed = format!("{value:.decimals$}");
+    if decimals == 0 { fixed } else { fixed.trim_end_matches('0').trim_end_matches('.').into() }
+}
+
+impl Content<'_> {
+    fn description(&self) -> String {
+        match self {
+            Self::Histogram(h) => {
+                let entries = png_number(h.entries);
+                let (under, over) = (png_number(h.underflow), png_number(h.overflow));
+                let mut text = format!("{} bins   Entries {entries}   Underflow {under}   Overflow {over}", h.values.len());
+                if let Some(finite) = h.finite { text.push_str(&format!("   Finite {finite}   Non-finite {}", h.skipped)); }
+                text
+            }
+            Self::Map(h) => format!("{} × {} bins   Entries {}", h.x_edges.len() - 1, h.y_edges.len() - 1, png_number(h.entries)),
+            Self::Graph(g) => {
+                let count = g.x.len();
+                if let Some(p) = &g.profile {
+                    return format!("TProfile   Bins {}   Occupied {count}   Entries {}", p.edges.len() - 1, png_number(p.entries));
+                }
+                let unit = if count == 1 { "point" } else { "points" };
+                format!("{}   {count} {unit}   Non-finite {}", g.classname, g.skipped)
+            }
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Canvas<'a> {
     op: &'static str,
@@ -57,6 +127,8 @@ struct Canvas<'a> {
     axes: Vec<Axis>,
     stats_box: Option<StatsBox>,
     aspect: Option<f64>,
+    canvas_size: Option<[u32; 2]>,
+    description: String,
 }
 
 fn without_cycle(name: &str) -> &str {
@@ -161,7 +233,10 @@ impl SavePrompt {
         };
         let axes = view.info(scales).unwrap().axes.map_err(io::Error::other)?;
         let stem = png_stem(leaf, self.mode);
-        reader.send_canvas(&Canvas { op: "save", directory, name: &stem, content, axes, stats_box, aspect: app.aspect })?;
+        // Let the reader report a rejected size through the normal save reply. A pending quit must wait for that reply.
+        let canvas_size = canvas_size(app.aspect);
+        let description = content.description();
+        reader.send_canvas(&Canvas { op: "save", directory, name: &stem, content, axes, stats_box, aspect: app.aspect, canvas_size, description })?;
         Ok(stem)
     }
 }
@@ -169,7 +244,62 @@ impl SavePrompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reader::ProfileInfo;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn root_canvas_size_preserves_default_ratios_and_half_pixel_rounding() {
+        assert_eq!(canvas_size(None).unwrap(), [1350, 825]);
+        for (ratio, expected) in [
+            (1.0, [1350, 1350]), (4.0 / 3.0, [1352, 1014]), (16.0 / 9.0, [1360, 765]), (9.0 / 16.0, [765, 1360]),
+            (std::f64::consts::SQRT_2, [1350, 955]), (1350.0 / 800.5, [1350, 800]), (1350.0 / 801.5, [1350, 802]),
+            (32.0, [4096, 128]), (1.0 / 32.0, [128, 4096]),
+        ] {
+            assert_eq!(canvas_size(Some(ratio)).unwrap(), expected, "{ratio}");
+        }
+        for ratio in [33.0, 1.0 / 33.0, f64::MAX, f64::MIN_POSITIVE] {
+            assert_eq!(canvas_size(Some(ratio)), None);
+        }
+    }
+
+    #[test]
+    fn both_renderers_use_the_smallest_matching_integer_ratio() {
+        assert_eq!(PngAspect::new(32.0 / 18.0).units, Some([16, 9]));
+        assert_eq!(PngAspect::new(127.0 / 128.0).units, Some([127, 128]));
+        assert_eq!(PngAspect::new(128.0 / 129.0).units, None);
+        assert_eq!(PngAspect::new(129.0 / 128.0).units, None);
+        assert_eq!(PngAspect::new(1.0 + 0.99e-12).units, Some([1, 1]));
+        assert_eq!(PngAspect::new(1.0 + 1.01e-12).units, None);
+    }
+
+    #[test]
+    fn png_counts_use_six_significant_digits_even_across_powers_of_ten() {
+        for (number, expected) in [
+            (-0.0, "-0"), (1.234567, "1.23457"), (100000.0, "100000"), (999998.5, "999998"), (999999.5, "1e+06"),
+            (9.999995e-5, "0.0001"), (1e-5, "1e-05"), (-1.234567e-5, "-1.23457e-05"), (3.4e25, "3.4e+25"),
+        ] {
+            assert_eq!(png_number(number), expected, "{number}");
+        }
+    }
+
+    #[test]
+    fn descriptions_count_original_bins_points_and_occupied_profile_bins() {
+        let mut hist = Histogram { values: vec![4., 8.], entries: 25., overflow: 9., ..Default::default() };
+        let text = "2 bins   Entries 25   Underflow 0   Overflow 9";
+        assert_eq!(Content::Histogram(&hist).description(), text);
+        hist.finite = Some(0);
+        hist.skipped = 5;
+        assert_eq!(Content::Histogram(&hist).description(), format!("{text}   Finite 0   Non-finite 5"));
+        let map = Heatmap { x_edges: vec![0., 1., 2.], y_edges: vec![0., 1., 2., 3.], entries: 42., ..Default::default() };
+        assert_eq!(Content::Map(&map).description(), "2 × 3 bins   Entries 42");
+        let mut graph = Graph { classname: "TGraphAsymmErrors".into(), x: vec![4.], skipped: 1, ..Default::default() };
+        assert_eq!(Content::Graph(&graph).description(), "TGraphAsymmErrors   1 point   Non-finite 1");
+        graph.x.push(8.);
+        assert_eq!(Content::Graph(&graph).description(), "TGraphAsymmErrors   2 points   Non-finite 1");
+        graph.classname = "TProfile".into();
+        graph.profile = Some(ProfileInfo { edges: vec![0., 4., 6., 10.], entries: 8. });
+        assert_eq!(Content::Graph(&graph).description(), "TProfile   Bins 3   Occupied 2   Entries 8");
+    }
 
     #[test]
     fn only_screenshots_use_the_configured_foreground() {

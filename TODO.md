@@ -6,7 +6,7 @@
 - [x] Create and remove the temporary directory for each ROOT export in Rust. Check the screenshot text color in Rust.
 - [x] Move the terminal tests for rebin prompts and failed saves to Rust.
 - [x] Move the random input test to Rust. Keep the seed, event count, and replay of saved JSON traces.
-- [ ] Move native PNG descriptions and canvas dimensions to Rust. Compare the text and image sizes for histograms, graphs, and profiles. Check rounding for portrait and landscape images.
+- [x] Move native PNG descriptions and canvas dimensions to Rust. Compare the text and image sizes for histograms, graphs, and profiles. Check rounding for portrait and landscape images.
 - [ ] Check how ROOT sets the margins, visible bins, and axis limits before you move the statistics box position calculation to Rust. Compare the pixels in both outputs.
 - [ ] Move terminal layout and resize checks to Rust. Then move keyboard and navigation tests from `tests/terminal_views.py` in small groups. Keep the pixel checks in Pillow until last.
 - [ ] Evaluate Rust libraries for terminal text, fonts, and PNG output. Compare dependencies and image quality before you replace the current renderer.

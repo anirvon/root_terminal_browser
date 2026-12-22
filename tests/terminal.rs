@@ -312,6 +312,37 @@ fn a_failed_save_keeps_the_viewer_open() {
 }
 
 #[test]
+#[ignore = "Needs tmux and the Python reader."]
+fn terminal_png_checks_padding_and_rounds_uncommon_ratios() {
+    let terminal = Terminal::map("terminal-size");
+    terminal.tmux(&["resize-window", "-x", "104", "-y", "75"]);
+    terminal.keys(&["a", "95:3", "Enter", "s", "Enter"]);
+    // A 71-row pane at 20 pixels per row fits before padding. The padded 45030 by 1422 image exceeds the limit.
+    terminal.wait_for(&["exceed the PNG pixel limit"]);
+    assert!(!terminal.folder.join("map-terminal.png").exists());
+    let ratio = "1.4142";
+    terminal.keys(&["a", ratio, "Enter", "s", "Enter"]);
+    terminal.wait_for(&["Saved ", "map-terminal.png"]);
+    terminal.check_png("map-terminal.png");
+    let png = fs::read(terminal.folder.join("map-terminal.png")).unwrap();
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    assert_eq!(width, (ratio.parse::<f64>().unwrap() * f64::from(height)).round() as u32);
+}
+
+#[test]
+#[ignore = "Needs tmux, the Python reader and ROOT."]
+fn a_rejected_canvas_size_cancels_the_pending_quit() {
+    let terminal = Terminal::map("canvas-size");
+    terminal.keys(&["a", "33:1", "Enter", "s", "Tab", "Enter", "q"]);
+    terminal.wait_for(&["too few pixels for the ROOT axes"]);
+    assert!(!terminal.folder.join("map.png").exists());
+    terminal.keys(&["a", "auto", "Enter", "s", "Tab", "Enter", "q"]);
+    terminal.expect_exit();
+    terminal.check_png("map.png");
+}
+
+#[test]
 #[ignore = "Needs tmux, the Python reader and ROOT."]
 fn ctrl_c_stops_a_root_export() {
     for closing in [false, true] {
