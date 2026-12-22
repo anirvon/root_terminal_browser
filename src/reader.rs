@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 use crate::ticks::AxisStyle;
-use serde_json::{json, Value};
+use serde_json::json;
+use rustix::process::{kill_process_group, Pid, Signal};
 use std::env;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, DirBuilder};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -22,7 +25,7 @@ pub enum Kind {
 
 #[derive(Deserialize)]
 pub struct Node {
-    pub key: Value,
+    pub key: usize,
     pub name: String,
     pub kind: Kind,
     pub classname: String,
@@ -127,7 +130,7 @@ pub enum Reply {
     Plot { histogram: Histogram, binary_lengths: Option<[usize; 3]> },
     Map { heatmap: Heatmap, binary_values: Option<usize>, projection_lengths: Option<[usize; 2]> },
     Graph { graph: Box<Graph>, binary_lengths: Option<[usize; 6]> },
-    Saved { saved: String },
+    Png { directory: String, png_bytes: u64, #[serde(skip)] data: Vec<u8> },
     Error { error: String, #[serde(default)] unsupported: bool },
 }
 
@@ -135,6 +138,28 @@ pub struct Reader {
     child: Child,
     input: BufWriter<ChildStdin>,
     pub replies: Receiver<io::Result<Reply>>,
+    _temp: Option<TempDir>,
+}
+
+// The viewer owns the workspace so it can remove interrupted PyROOT exports.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn path(&self) -> &Path { &self.0 }
+
+    pub fn create(parent: &Path) -> io::Result<Self> {
+        let mut bytes = [0; 8];
+        rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty())?;
+        let path = parent.join(format!(".root-browser-{:016x}.tmp", u64::from_ne_bytes(bytes)));
+        DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn read_values(input: &mut impl BufRead, values: &mut Vec<f64>, count: usize) -> io::Result<()> {
@@ -199,6 +224,14 @@ fn read_reply(input: &mut impl BufRead) -> io::Result<Reply> {
         if binary_lengths.is_some() {
             for (values, size) in columns.into_iter().zip(sizes) { read_values(input, values, size)?; }
         }
+    } else if let Reply::Png { png_bytes, data, .. } = &mut reply {
+        input.take(*png_bytes).read_to_end(data)?;
+        if data.len() as u64 != *png_bytes {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "The PNG data is incomplete."));
+        }
+        if !data.starts_with(b"\x89PNG\r\n\x1a\n") || !data.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82") {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "The reader returned invalid PNG data."));
+        }
     }
     Ok(reply)
 }
@@ -241,7 +274,10 @@ impl Reader {
         if env::var_os("OPENBLAS_NUM_THREADS").is_none() {
             command.env("OPENBLAS_NUM_THREADS", "1");
         }
+        let temp = TempDir::create(&env::temp_dir()).or_else(|_| TempDir::create(Path::new("/tmp"))).ok();
+        if let Some(dir) = &temp { command.env("TMPDIR", dir.path()); }
         let mut child = command
+            .process_group(0)
             .args(["-u", "-c", concat!("import sys\nsys.path[:] = [p for p in sys.path if p]\n", include_str!("export_png.py"), "\n",
                                         include_str!("root_reader.py"))])
             .arg(path)
@@ -262,10 +298,10 @@ impl Reader {
                 if sender.send(reply).is_err() || wake.wake().is_err() || stopped { return; }
             }
         });
-        Ok(Self { child, input, replies })
+        Ok(Self { child, input, replies, _temp: temp })
     }
 
-    pub fn request(&mut self, op: &str, path: &[Value]) -> io::Result<()> {
+    pub fn request(&mut self, op: &str, path: &[usize]) -> io::Result<()> {
         let mut request = json!({ "op": op, "path": path });
         if op == "plot" {
             request["format"] = "f64le-v2".into();
@@ -283,7 +319,10 @@ impl Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // A native export runs PyROOT in a child of the reader.
+        if kill_process_group(Pid::from_child(&self.child), Signal::Kill).is_err() {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
@@ -294,15 +333,50 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    #[ignore = "Needs the Python ROOT reader."]
+    fn replaces_invalid_bytes_in_reader_replies() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        // The reader includes the file name in its error reply. Keep valid Unicode and the literal backslash.
+        let prefix = r"/dev/null/é📩\udce9";
+        let mut name = prefix.as_bytes().to_vec();
+        name.extend(0x80..=0xff);
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/root_reader.py");
+        let output = Command::new(reader_python()).arg(script).arg(OsString::from_vec(name)).env("PYTHONUTF8", "1").output().unwrap();
+        let Reply::Error { error, .. } = read_reply(&mut &output.stdout[..]).unwrap() else { panic!("Expected a file error"); };
+        assert!(error.contains(&format!("{prefix}{}", "?".repeat(128))), "{error}");
+    }
+
+    #[test]
+    fn png_reply_has_exact_boundaries_and_rejects_incomplete_images() {
+        let png = include_bytes!("../docs/images/vector-branch.png");
+        let mut stream = format!("{}\n", json!({"directory": "/tmp", "png_bytes": png.len()})).into_bytes();
+        let start = stream.len();
+        stream.extend_from_slice(png);
+        assert_eq!(read_reply(&mut &stream[..stream.len() - 1]).err().unwrap().kind(), io::ErrorKind::UnexpectedEof);
+        stream.extend_from_slice(b"{\"error\":\"next\"}\n");
+        let mut input = stream.as_slice();
+        let Reply::Png { data, .. } = read_reply(&mut input).unwrap() else { panic!("Expected PNG"); };
+        assert_eq!(data.as_slice(), png);
+        assert!(matches!(read_reply(&mut input), Ok(Reply::Error { error, .. }) if error == "next"));
+        for index in [start, start + png.len() - 1] {
+            stream[index] ^= 1;
+            assert_eq!(read_reply(&mut stream.as_slice()).err().unwrap().kind(), io::ErrorKind::InvalidData);
+            stream[index] ^= 1;
+        }
+    }
+
+    #[test]
     fn reads_graph_arrays_in_order_and_rejects_missing_errors() {
         let mut header = json!({"graph": {"classname": "TGraphAsymmErrors"}, "binary_lengths": [1, 1, 1, 1, 1, 1]});
         let mut bytes = format!("{header}\n").into_bytes();
         bytes.extend([1., 2., 3., 4., 5., 6.].into_iter().flat_map(f64::to_le_bytes));
-        bytes.extend_from_slice(b"{\"saved\":\"graph.png\"}\n");
+        bytes.extend_from_slice(b"{\"error\":\"next\"}\n");
         let mut input = Cursor::new(bytes);
         let Reply::Graph { graph: g, .. } = read_reply(&mut input).unwrap() else { panic!("Expected graph"); };
         assert_eq!([g.x[0], g.y[0], g.ex_low[0], g.ex_high[0], g.ey_low[0], g.ey_high[0]], [1., 2., 3., 4., 5., 6.]);
-        assert!(matches!(read_reply(&mut input), Ok(Reply::Saved { .. })));
+        assert!(matches!(read_reply(&mut input), Ok(Reply::Error { error, .. }) if error == "next"));
         header["binary_lengths"][4] = 0.into();
         assert_eq!(read_reply(&mut Cursor::new(header.to_string())).err().unwrap().kind(), io::ErrorKind::InvalidData);
     }
@@ -316,7 +390,7 @@ mod tests {
         let mut stream = format!("{header}\n").into_bytes();
         let data: Vec<f64> = (0..20).map(f64::from).collect();
         stream.extend(data.iter().flat_map(|v| v.to_le_bytes()));
-        stream.extend_from_slice(b"{\"saved\":\"map.png\"}\n");
+        stream.extend_from_slice(b"{\"error\":\"next\"}\n");
         let mut input = Cursor::new(stream);
         let Reply::Map { heatmap, .. } = read_reply(&mut input).unwrap() else { panic!("Expected TH2F"); };
         assert_eq!(heatmap.values, data[..2]);
@@ -325,7 +399,7 @@ mod tests {
         assert_eq!((heatmap.total_weight, heatmap.total_weight_squared, heatmap.is_float), (Some(1.), Some(2.), true));
         let export = serde_json::to_value(heatmap).unwrap();
         for key in ["flows", "sumw2", "total_weight", "total_weight_squared", "is_float"] { assert!(export.get(key).is_none()); }
-        assert!(matches!(read_reply(&mut input), Ok(Reply::Saved { .. })));
+        assert!(matches!(read_reply(&mut input), Ok(Reply::Error { error, .. }) if error == "next"));
         for lengths in [[5, 12], [6, 11]] {
             header["projection_lengths"] = json!(lengths);
             assert_eq!(read_reply(&mut Cursor::new(header.to_string())).err().unwrap().kind(), io::ErrorKind::InvalidData);
@@ -344,11 +418,11 @@ mod tests {
         let values: Vec<_> = (0..count).map(|i| (i as f64 - 2000.0) * 0.125).collect();
         stream.extend(values.iter().flat_map(|v| v.to_le_bytes()));
         assert_eq!(read_reply(&mut &stream[..start + 7]).err().unwrap().kind(), io::ErrorKind::UnexpectedEof);
-        stream.extend_from_slice(b"{\"saved\":\"file.png\"}\n");
+        stream.extend_from_slice(b"{\"error\":\"next\"}\n");
         let mut input = Cursor::new(stream);
         let Reply::Map { heatmap, .. } = read_reply(&mut input).unwrap() else { panic!("Expected TH2D"); };
         assert_eq!(heatmap.values, values);
-        assert!(matches!(read_reply(&mut input), Ok(Reply::Saved { .. })));
+        assert!(matches!(read_reply(&mut input), Ok(Reply::Error { error, .. }) if error == "next"));
 
         let mut wrong_count = header;
         wrong_count["binary_values"] = 1.into();

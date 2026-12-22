@@ -16,7 +16,7 @@ mod viewport;
 #[path = "../tests/fuzz/render.rs"]
 mod render_fuzz;
 
-use browser::Browser;
+use browser::{Browser, Work};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::{execute, style::Print, terminal::{self, Clear, ClearType}};
 use mio::{unix::SourceFd, Events, Interest, Poll, Token, Waker};
@@ -123,6 +123,7 @@ fn browse(path: &Path) -> io::Result<()> {
     app.select_current(&mut reader)?;
     let mut size = terminal::size()?;
     let mut redraw = true;
+    let mut quit_after_save = false;
     loop {
         for signal in signals.pending() {
             if matches!(signal, SIGTERM | SIGHUP | SIGINT) { return Ok(()); }
@@ -131,7 +132,9 @@ fn browse(path: &Path) -> io::Result<()> {
         }
         match reader.replies.try_recv() {
             Ok(reply) => {
-                app.receive(reply?, &mut reader)?;
+                let saved = app.receive(reply?, &mut reader)?;
+                if quit_after_save && saved { break; }
+                quit_after_save = false;
                 redraw = true;
                 continue; // One poll notification can cover several replies.
             }
@@ -153,17 +156,24 @@ fn browse(path: &Path) -> io::Result<()> {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat => {
                 if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL { break; }
+                if quit_after_save { continue; }
                 if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) { continue; }
                 if key.modifiers == KeyModifiers::SHIFT && screen.viewport.arrow(key.code) {
                     screen.present()?;
                     continue;
                 }
-                if key.code == KeyCode::Char('q') && app.save_input.is_none() && app.aspect_input.is_none() && app.rebin_input.is_none() { break; }
+                if key.code == KeyCode::Char('q') && !app.prompt_open() {
+                    if !matches!(app.pending, Some(Work::Save { .. })) { break; }
+                    quit_after_save = true;
+                    app.notice = "Saving PNG, then closing. Ctrl+C cancels the save.".into();
+                    redraw = true;
+                    continue;
+                }
                 app.key(key.code, app.page_rows, &mut reader, |mode| screen.snapshot(mode))?;
                 redraw = true;
             }
             Event::Mouse(mouse) if screen.viewport.mouse(mouse) => screen.present()?,
-            Event::Mouse(mouse) if screen.projection_mouse(&mut app, mouse) => redraw = true,
+            Event::Mouse(mouse) if !quit_after_save && screen.projection_mouse(&mut app, mouse) => redraw = true,
             Event::Resize(width, height) if size != (width, height) => {
                 size = (width, height);
                 redraw = true;

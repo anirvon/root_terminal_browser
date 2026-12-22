@@ -12,7 +12,7 @@ Use the left pane to select a ROOT object. The right pane shows its contents. Al
 | Analyze a 2D histogram | [Color map](#read-a-2d-color-map) · [Projection](#project-a-band-of-a-2d-histogram) · [Profiles](#profiles) |
 | Adjust the view | [Rebin](#rebin-a-1d-histogram) · [Statistics](#statistics) · [Aspect ratio](#aspect-ratio) · [Log scales](#use-log-scales) |
 | Save an image | [Screenshot or plot](#save-a-png) · [README images](#update-the-readme-images) |
-| Check the software | [Resource use](#resource-use) · [Release tests](#release-tests) |
+| Check the software | [Resource use](#resource-use) · [Release tests](#release-tests) · [Prepare a release](#prepare-a-release) |
 
 ## Dependencies
 
@@ -25,7 +25,7 @@ Use the left pane to select a ROOT object. The right pane shows its contents. Al
 
 You can browse files and open saved canvases without a CERN ROOT installation. The default build command, `python3 build.py`, installs the three reader packages and two packages for PNG export. See [requirements.txt](../requirements.txt).
 
-Cargo builds the local `root-axis` crate and the external crates in [Cargo.toml](../Cargo.toml). These are `crossterm`, `mio`, `signal-hook`, `signal-hook-mio`, `serde`, `serde_json`, and `unicode-width`. [Cargo.lock](../Cargo.lock) specifies the exact versions.
+Cargo builds the local `root-axis` crate and the external crates in [Cargo.toml](../Cargo.toml). These are `crossterm`, `mio`, `rustix`, `signal-hook`, `signal-hook-mio`, `serde`, `serde_json`, and `unicode-width`. [Cargo.lock](../Cargo.lock) specifies the exact versions.
 
 ### Optional features and tools
 
@@ -129,6 +129,8 @@ Trees, split branches, pads, and multigraphs still open when you select them. Yo
 
 The navigator shows the ROOT version from the file header and up to two rows of the absolute file path. Press `I` to read the full path. A stored key includes its cycle number, for example `energy;1`.
 
+An object name can contain a slash. The browser uses the position of the key in its directory to open the object. Each invalid UTF-8 byte in a name, title, or label appears as `?`. You can select two different objects even if their names look the same.
+
 | Symbol | Meaning |
 | --- | --- |
 | `>` | Selected row. The text and background colors are reversed. |
@@ -165,7 +167,8 @@ The bottom rows show the available shortcuts. Each key is in bold. Color termina
 | Page Up, Page Down | Move one page. |
 | Home, End | Move to the first or last visible item in the tree. |
 | Shift + arrow keys | Scroll across or down the view when the terminal is small. |
-| q, Ctrl+C | Quit and return to the shell. |
+| q | Quit when no prompt is open. If a PNG save is in progress, wait for it to finish. |
+| Ctrl+C | Quit immediately. This cancels a PNG export in progress. |
 
 ### Small terminals
 
@@ -204,7 +207,9 @@ The browser marks the top of each bar with `*` for pions and `o` for protons. A 
 
 The preview fits one set of axes to the data in each pad. It uses the saved log settings and the terminal plot symbols. Axis limits, colors, and line styles can differ from ROOT. The preview can show reference lines and use legend labels. You cannot open a line or a legend as a separate plot.
 
-If the pads overlap or the terminal is too small, select a pad or plot in the navigator. The preview shows at most one color map per pad. It lists the classes of objects that it omits. An omitted object stays in the navigator.
+If the pads overlap or the terminal is too small, select a pad or plot in the navigator. The preview shows at most one color map per pad. On a log scale, the preview skips a layer that has no valid data. If no plot remains, the pad shows the reason.
+
+The preview lists the classes of objects that it cannot draw. The list excludes the frame and the automatic title that ROOT adds to a plot. A separate text box still appears as `Omitted TPaveText`. All these objects stay in the navigator.
 
 ## Graph display
 
@@ -233,6 +238,8 @@ The browser supports `TH1C`, `TH1S`, `TH1I`, `TH1F`, and `TH1D`. It also support
 - For a stored 1D histogram, the horizontal scale uses the stored bin edges. The vertical scale shows the stored bin contents, including negative weights. The text below the plot gives the entry count and the underflow and overflow contents.
 - Each `#` fills part of a bar. The browser uses the center of each terminal column to select its bin. If a narrow bin falls between column centers, the nearest column also includes that bin. A column that contains several bins shows their largest positive and largest negative contents.
 
+The axes show numeric values. The browser does not display text labels for individual bins. For counts with a magnitude of 10¹⁵ or more, the browser uses scientific notation.
+
 In narrow windows, `UF` means underflow, `OF` means overflow, `NF` means non-finite values, and `Vis` means visible points. If a full count does not fit, the browser asks you to widen the window.
 
 ### Rebin a 1D histogram
@@ -245,7 +252,11 @@ Press `u` to undo the last operation. Press `Shift+U` to restore the original bi
 
 Select a `TTree`, `TNtuple`, or `TNtupleD` to list its branches. Select a numeric branch to see the distribution of its values.
 
-- For a numeric branch, the reader scans the branch to find its finite range, then counts values in up to 50 equal-width bins. The last bin includes the upper limit. A constant branch uses one bin. Each element of a fixed-size or variable-size numeric array contributes one value. The text below the plot gives the number of tree entries, finite values, and skipped non-finite values.
+The reader finds the range of finite values before it counts them. Each element of a fixed-size or variable-size numeric array contributes one value. A constant branch uses one bin. The text below the plot gives the number of tree entries, finite values, and skipped non-finite values.
+
+- For an integer range of up to 100 consecutive integers, each integer has its own bin. For example, the range from 0 through 60 gives 61 bins. A missing integer leaves an empty bin.
+- For a wider integer range, each bin covers the same number of integers. The last bin can extend above the maximum value. This bin can have fewer entries even for a uniform distribution.
+- For floating-point values, the reader uses up to 50 equal-width bins. The last bin includes the upper limit. The reader also uses this method if an integer has a magnitude of 2⁵² or more. At that size, a double cannot represent all the edges halfway between integers.
 - Open a split branch to browse its children. Selecting a string or other unsupported leaf displays a message.
 
 ### Inspect a vector of doubles
@@ -358,6 +369,10 @@ Numeric axes use the stored ROOT division settings. A positive division count us
 
 The default output directory is your home directory. To select a different directory, type a path such as `~/plots` before you press Enter. The viewer creates the directory if necessary and remembers it until you quit. The status line shows the saved path. If a name already exists, the viewer adds a number, such as `energy-terminal-2.png`.
 
+The PNG gets the same permissions as a new file in that directory. These permissions depend on your `umask` and the default access control list of the directory.
+
+Press `q` after Enter to quit when the save succeeds. If the save fails, the browser stays open and shows the error. To cancel an export and quit immediately, press Ctrl+C.
+
 ### Capture the full browser
 
 Press `Shift+S`. The browser captures the screen before it shows the directory prompt. Press Enter to save the image or Esc to cancel. This also works on a canvas, a directory, the file information screen, and an unsupported object.
@@ -427,6 +442,21 @@ Run the profiler with the project Python interpreter on Linux. It reads process 
 "$(realpath .root-browser-venv)/bin/python" tools/profile_viewer.py --runs 5 --exports > target/profile.jsonl
 ```
 
+## Prepare a release
+
+Use Bash on Linux or WSL2 Ubuntu. Install the [release test dependencies](#release-tests) and build the project once with `python3 build.py --with-root`.
+
+1. Add the release notes under `## Unreleased` above the latest version in [CHANGELOG.md](../CHANGELOG.md).
+2. From the project directory, run the command below. Replace `0.5.3` with the new version. You can include the initial `v`.
+
+```bash
+./tools/prepare_release.sh 0.5.3
+```
+
+The [script](../tools/prepare_release.sh) updates the release heading, `Cargo.toml`, and `Cargo.lock`. It runs `make screenshots`, checks the version of the executable, and runs `make release-tests`. If a step fails, the script stops and keeps the changes. Correct the problem and run the same command again.
+
+Review the changes with `git status` and `git diff`. The script leaves the commit, tag, and push to you.
+
 ## Release tests
 
 Run the tests on Linux or WSL2 Ubuntu. On Ubuntu, install the test tools and fonts, then build with PyROOT for the export tests.
@@ -446,6 +476,7 @@ To run all checks before a release, use `make release-tests`. To see the availab
 | --- | --- |
 | `make unit` | Rust and Python tests for ROOT keys, bins, graph points, errors, statistics, and tree branches. The reader also checks each object in the full sample file. |
 | `make terminal` | Keyboard controls, color modes, branch selection, saved canvas navigation, live projections, saved and live profiles, asymmetric error bars, the link for unsupported objects, terminal restoration, screenshots, and both plot exports. |
+| `make terminal-rust` | Rust tests for invalid UTF-8, object names and cycles, log plots with several layers, canvas titles, integer bins, large counts, prompt input, PNG permissions, and exit during a save. |
 | `make layout` | Cell positions of axes, tick labels, the palette, statistics boxes, and controls. The matrix covers TH1D and TH2D, all log-axis combinations, three aspect settings, four color modes, and six terminal sizes. Additional cases check long labels, wide characters, prompts during resize, and scrolling at 24×8 and 12×4. |
 | `make integrity` | Input file integrity during navigation, rebinning, changes to the view, export, an export error, normal exit, Ctrl+C, and a failed open. The test uses writable and read-only files and opens them through a symbolic link. |
 | `make fuzz` | Random bin contents, edges, rebin factors, axis settings, and plot dimensions in Rust. The Python reader receives random bytes, truncated and mutated ROOT files, and valid and invalid object paths. Each reader process has limits on time, memory, and output size. |
@@ -470,7 +501,7 @@ On a Rust failure, use the reported case seed with `make fuzz-render SEED=<case-
 .root-browser-venv/bin/python tests/terminal_monkey.py --replay test-artifacts/monkey-731-EXAMPLE/trace.json
 ```
 
-Git excludes the build directory, local Python environments, failure artifacts, and ROOT or PNG files generated in the project root. The tests use the two sample files in `examples/` and create other ROOT files in temporary directories.
+Git excludes the build directory, local Python environments, failure artifacts, and ROOT or PNG files generated in the project root. The tests use the sample files in `examples/` and the regression files in `tests/data/`. They create other ROOT files in temporary directories. To regenerate the regression files, run `root -l -b -q tests/data/make_awkward.C` from the project directory.
 
 ---
 

@@ -1,12 +1,11 @@
 use crate::reader::{AxisStats, Graph, Heatmap, Histogram, Kind, Node, Reader, Reply};
 use crate::canvas::Canvas;
-use crate::export::{Frame, SaveMode, SavePrompt};
+use crate::export::{publish_png, Frame, SaveMode, SavePrompt};
 use crate::heatmap::map_axes;
 use crate::live::{LiveProjection, ProjectionInput};
 use crate::plot::{one_axes, Axis};
 use crate::ticks::AxisStyle;
 use crossterm::event::KeyCode;
-use serde_json::Value;
 use std::io;
 
 pub struct Row {
@@ -62,7 +61,7 @@ fn stat_number(value: f64) -> String {
 }
 
 pub fn entry_count(value: f64) -> String {
-    if value.fract() == 0.0 { value.to_string() } else { stat_number(value) }
+    if value.fract() == 0.0 && value.abs() < 1e15 { value.to_string() } else { stat_number(value) }
 }
 
 impl View {
@@ -115,11 +114,10 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy)]
 pub enum Work {
     List { index: usize, open: bool },
     Preview(usize),
-    Save { refresh: bool },
+    Save { refresh: bool, stem: String },
     Discard,
 }
 
@@ -243,8 +241,8 @@ impl Browser {
         }
     }
 
-    fn path(&self) -> Vec<Value> {
-        self.ancestors(self.selected).iter().map(|&i| self.rows[i].node.key.clone()).collect()
+    fn path(&self) -> Vec<usize> {
+        self.ancestors(self.selected).iter().map(|&i| self.rows[i].node.key).collect()
     }
 
     fn listing_selected(&self) -> bool { matches!(self.pending, Some(Work::List { index, .. }) if index == self.selected) }
@@ -278,7 +276,7 @@ impl Browser {
     fn preview(&mut self, reader: &mut Reader) -> io::Result<()> {
         if self.rows.is_empty() { return Ok(()); }
         // Only repeat a preview after a save if navigation requested one while the reader was busy.
-        if let Some(Work::Save { refresh }) = &mut self.pending { *refresh = true; }
+        if let Some(Work::Save { refresh, .. }) = &mut self.pending { *refresh = true; }
         if let Some(Work::Preview(index)) = self.pending {
             if index == self.selected { return Ok(()); }
             if self.rows[index].node.kind == Kind::Branch { reader.request("cancel", &[])?; }
@@ -390,6 +388,10 @@ impl Browser {
         true
     }
 
+    pub fn prompt_open(&self) -> bool {
+        self.save_input.is_some() || self.aspect_input.is_some() || self.rebin_input.is_some() || self.projection_input.is_some()
+    }
+
     pub fn key(&mut self, key: KeyCode, page: usize, reader: &mut Reader, snapshot: impl FnOnce(SaveMode) -> Option<Frame>) -> io::Result<()> {
         if let Some(input) = &mut self.save_input {
             match key {
@@ -404,7 +406,7 @@ impl Browser {
                 KeyCode::Enter => {
                     let input = self.save_input.take().unwrap();
                     match input.save(reader, self) {
-                        Ok(()) => { self.pending = Some(Work::Save { refresh: false }); self.notice = "Saving PNG...".into(); }
+                        Ok(stem) => { self.pending = Some(Work::Save { refresh: false, stem }); self.notice = "Saving PNG...".into(); }
                         Err(error) => self.notice = error.to_string(),
                     }
                 }
@@ -414,8 +416,7 @@ impl Browser {
         }
         let screenshot = key == KeyCode::Char('S');
         let save_plot = key == KeyCode::Char('s') && self.view.is_plot() && self.file_info.is_none();
-        if (screenshot || save_plot) && self.pending.is_none() && self.rebin_input.is_none() && self.aspect_input.is_none()
-            && self.projection_input.is_none() {
+        if (screenshot || save_plot) && self.pending.is_none() && !self.prompt_open() {
             let mode = if screenshot { SaveMode::Screenshot } else { SaveMode::Terminal };
             self.save_input = snapshot(mode).map(|frame| SavePrompt { directory: String::new(), mode, frame });
             self.notice.clear();
@@ -480,12 +481,29 @@ impl Browser {
         Ok(())
     }
 
-    pub fn receive(&mut self, reply: Reply, reader: &mut Reader) -> io::Result<()> {
-        let Some(work) = self.pending.take() else { return Ok(()) };
+    // Return true only after a PNG has been written successfully.
+    pub fn receive(&mut self, reply: Reply, reader: &mut Reader) -> io::Result<bool> {
+        let Some(work) = self.pending.take() else { return Ok(false) };
         let index = match work {
-            Work::Discard => return self.preview(reader),
+            Work::Discard => { self.preview(reader)?; return Ok(false); }
             Work::List { index, .. } | Work::Preview(index) => index,
-            Work::Save { .. } => self.selected,
+            Work::Save { refresh, stem } => {
+                let result = match reply {
+                    Reply::Png { directory, data, .. } => publish_png(directory.as_ref(), &stem, &data),
+                    Reply::Error { error, .. } => Err(io::Error::other(error)),
+                    _ => Err(io::Error::other("Expected a PNG from the reader.")),
+                };
+                let saved = result.is_ok();
+                match result {
+                    Ok(path) => {
+                        if let Some(dir) = path.parent() { self.save_directory = dir.display().to_string(); }
+                        self.notice = format!("Saved {}", path.display());
+                    }
+                    Err(error) => self.notice = error.to_string(),
+                }
+                if refresh || self.open_requested { self.preview(reader)?; }
+                return Ok(saved);
+            }
         };
         match reply {
             Reply::Listing { nodes, detail, canvas, .. } => {
@@ -513,18 +531,14 @@ impl Browser {
                 self.scales = Scales::default();
                 self.view = View::Graph(graph);
             }
-            Reply::Saved { saved } => {
-                if let Some(dir) = std::path::Path::new(&saved).parent() { self.save_directory = dir.display().to_string(); }
-                self.notice = format!("Saved {saved}");
-            }
-            Reply::Error { error, .. } if matches!(work, Work::Save { .. }) => self.notice = error,
+            Reply::Png { .. } => return Err(io::Error::other("Unexpected PNG from the reader.")),
             Reply::Error { unsupported: true, .. } => self.view = View::Unsupported(self.rows[index].node.classname.clone()),
             Reply::Error { error, .. } => self.view = View::Message(error),
         }
-        if index != self.selected || self.open_requested || matches!(work, Work::Save { refresh: true }) {
+        if index != self.selected || self.open_requested {
             self.preview(reader)?;
         }
-        Ok(())
+        Ok(false)
     }
 
     pub fn scroll_into_view(&mut self, height: usize) {
@@ -535,6 +549,16 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_stay_short_and_exact() {
+        for (value, text) in [(0., "0"), (2048., "2048"), (-3., "-3"), (999_999_999_999_999., "999999999999999"), (2.5, "2.5")] {
+            assert_eq!(entry_count(value), text);
+        }
+        for (value, text) in [(1e15, "1.000e15"), (3.4e25, "3.400e25"), (-1.2e20, "-1.200e20"), (f64::MAX, "1.798e308")] {
+            assert_eq!(entry_count(value), text);
+        }
+    }
 
     #[test]
     fn rebin_history_preserves_edges_flow_variance_and_scales() {

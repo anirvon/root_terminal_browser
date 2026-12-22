@@ -992,18 +992,18 @@ def check_canvas(folder):
         with Image.open(folder / "energy.png") as image:
             assert image.info["Title"] == "Energy spectrum"
 
-        # The branch has 350 values in the two bins moved to overflow. Do not clip this count on resize.
+        # The last bin has 350 values. Do not clip the overflow count on resize.
         keys("Home", "Down", "Down", "Down", "Down", "Enter")
         wait_for("> - trees;1", "Events;1")
         keys("Right")
         wait_for("7 branches", "n_hits", "hit_energy_GeV")
         keys("Right", "Down", "Down")
-        wait_for("Events;1/n_hits", "50 bins", "Values 2048")
-        keys("r", "4", "Enter")
+        wait_for("Events;1/n_hits", "6 bins", "Values 2048")
+        keys("r", "5", "Enter")
         for width in (50, 64, 65, 66, 104):
             terminal.tmux("resize-window", "-x", str(width), "-y", "15")
             split = max(18, width // 3)
-            frame = wait_for("-" * split + "+" + "-" * (width - split - 1), "12 bins", "Values 2048")
+            frame = wait_for("-" * split + "+" + "-" * (width - split - 1), "1 bin", "Values 2048")
             assert re.search(r"\b(?:OF|Overflow) 350$", frame.splitlines()[-3]), frame
         terminal.tmux("resize-window", "-x", "150", "-y", "28")
         keys("Down", "Down")

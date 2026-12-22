@@ -159,11 +159,12 @@ dependencies = [
 
 [[package]]
 name = "root-browser"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "crossterm",
  "mio",
  "root-axis",
+ "rustix",
  "serde",
  "serde_json",
  "signal-hook",

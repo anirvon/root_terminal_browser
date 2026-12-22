@@ -1,8 +1,7 @@
-"""Save a native ROOT canvas or rasterize a frame emitted by the terminal viewer."""
+"""Render a native ROOT canvas or a terminal frame as PNG data."""
 
 from io import BytesIO
 from pathlib import Path
-import errno
 import json
 import math
 import os
@@ -123,11 +122,9 @@ def canvas_image(request, script):
     return image, stats
 
 
-def save_png(request, canvas_script):
+def render_png(request, canvas_script):
     from PIL.PngImagePlugin import PngInfo
 
-    directory = Path(request["directory"]).expanduser().resolve()
-    directory.mkdir(parents=True, exist_ok=True)
     if "frame" in request:
         image, description = terminal_image(request["frame"], screenshot=request.get("screenshot", False))
         title = request["name"]
@@ -139,38 +136,4 @@ def save_png(request, canvas_script):
     metadata.add_itxt("Description", description)
     output = BytesIO()
     image.save(output, format="PNG", pnginfo=metadata)
-
-    name = request["name"].split("/")[-1]
-    name = re.sub(r";\d+$", "", name)
-    stem = re.sub(r"[^\w.-]+", "_", name).strip("._")[:60] or "histogram"
-    if "frame" in request:
-        stem += "-browser" if request.get("screenshot") else "-terminal"
-    # Publish the finished image with one filesystem operation on Linux.
-    with tempfile.NamedTemporaryFile(dir=directory, prefix=".root-browser-", suffix=".tmp") as staged:
-        staged.write(output.getbuffer())
-        staged.flush()
-        sequence = 1
-        while True:
-            suffix = "" if sequence == 1 else f"-{sequence}"
-            path = directory / f"{stem}{suffix}.png"
-            try:
-                os.link(staged.name, path)
-                return str(path)
-            except FileExistsError:
-                sequence += 1
-            except OSError as error:
-                if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS):
-                    raise
-                # Some mounted filesystems do not support hard links.
-                try:
-                    handle = path.open("xb")
-                except FileExistsError:
-                    sequence += 1
-                    continue
-                try:
-                    with handle:
-                        handle.write(output.getbuffer())
-                except BaseException:
-                    path.unlink(missing_ok=True)
-                    raise
-                return str(path)
+    return output

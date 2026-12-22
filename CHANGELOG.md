@@ -1,5 +1,16 @@
 # Release history
 
+## 0.5.3
+
+- Open objects with a slash or an invalid UTF-8 byte in the key name. The browser shows each invalid byte as `?` in names, titles, and labels.
+- Keep the other plots visible when a layer has no data on a log scale. Exclude automatic frames and titles from the list of omitted objects.
+- Press `q` during a PNG save to quit after it succeeds. The browser stays open if the save fails. Ctrl+C stops the reader and the ROOT export.
+- Keep the browser open when you type `q` in a projection or profile prompt.
+- Rust now selects the PNG file name and writes the file with the default permissions of the destination directory.
+- Use whole-number bin widths for integer branches to prevent false peaks. Use scientific notation for very large counts.
+- Run `make terminal-rust` to check these changes in the terminal.
+- Run `./tools/prepare_release.sh X.Y.Z` to update the version, changelog, and screenshots and run the release tests.
+
 ## 0.5.2
 
 - Press `Shift+S` to save a PNG of the full browser. Press `s` to save the plot alone.

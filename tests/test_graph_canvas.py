@@ -1,6 +1,5 @@
 import importlib.util
 from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -42,14 +41,12 @@ class GraphCanvasTest(unittest.TestCase):
         graph = dict(classname="TGraphAsymmErrors", title="Detector scan", x_label="Time [ns]", y_label="Signal [mV]", styles=[style, style],
                      x=[4.], y=[5.], ex_low=[1.], ex_high=[4.], ey_low=[3.], ey_high=[2.], skipped=0)
         axes = [dict(low=0, high=10, log=False)] * 2
-        with tempfile.TemporaryDirectory() as directory:
-            request = dict(name="scan;1", directory=directory, graph=graph, axes=axes, stats_box=None)
-            path = export_png.save_png(request, Path(root_canvas.__file__).read_text())
-            with Image.open(path) as image:
-                self.assertEqual(image.info["Title"], graph["title"])
-                self.assertIn("1 point", image.info["Description"])
-                x, y = data_coordinates(image, axes)
-                np.testing.assert_allclose([x.min(), x.max(), y.min(), y.max()], [3., 8., 2., 7.], atol=0.05)
+        request = dict(name="scan;1", graph=graph, axes=axes, stats_box=None)
+        with Image.open(export_png.render_png(request, Path(root_canvas.__file__).read_text())) as image:
+            self.assertEqual(image.info["Title"], graph["title"])
+            self.assertIn("1 point", image.info["Description"])
+            x, y = data_coordinates(image, axes)
+            np.testing.assert_allclose([x.min(), x.max(), y.min(), y.max()], [3., 8., 2., 7.], atol=0.05)
 
     @unittest.skipUnless(importlib.util.find_spec("ROOT"), "The native canvas needs PyROOT.")
     def test_profile_png_keeps_zero_means_and_errors_and_omits_empty_bins(self):

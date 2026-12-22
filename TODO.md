@@ -8,6 +8,7 @@
 
 ## Other 1D and 2D objects
 
+- [ ] Display text bin labels from `TAxis::fLabels` in the terminal and in PNG files. Use the stored bin numbers. Check partial labels, wide characters, rebinning, and projections.
 - [x] Show the bin means and errors of a saved `TProfile`. Keep empty bins distinct from bins with a mean of zero.
 - [x] Show an X or Y profile of a selected band of a 2D histogram.
 - [ ] Use a color map for a `TProfile2D`. Keep empty bins distinct from bins with a mean of zero.

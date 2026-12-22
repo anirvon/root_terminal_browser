@@ -24,7 +24,7 @@ class UnsupportedObject(ValueError):
 
 
 def send(reply):
-    print(json.dumps(reply, allow_nan=False, separators=(",", ":")), flush=True)
+    print(json.dumps(reply, ensure_ascii=False, allow_nan=False, separators=(",", ":")), flush=True)
 
 
 def object_kind(classname):
@@ -44,11 +44,6 @@ def drawing_members(obj):
     return obj.member(field) or ()
 
 
-def drawing_text(text):
-    # Older ROOT files can contain invalid UTF-8. These labels are for display. Object lookup uses indices.
-    return str(text).encode("utf-8", errors="replace").decode("utf-8")
-
-
 def drawing_nodes(obj, limit=None):
     nodes = []
     for index, item in enumerate(drawing_members(obj)):
@@ -63,7 +58,7 @@ def drawing_nodes(obj, limit=None):
             continue
         if not name or (classname == "TLegend" and name == "TPave"):
             name = "Graph" if obj.classname == "TMultiGraph" else classname
-        nodes.append(dict(key=index, name=drawing_text(name), kind=object_kind(classname), classname=classname))
+        nodes.append(dict(key=index, name=name, kind=object_kind(classname), classname=classname))
     counts = Counter(node["name"] for node in nodes)
     for node in nodes:
         if counts[node["name"]] > 1:
@@ -71,16 +66,22 @@ def drawing_nodes(obj, limit=None):
     return nodes
 
 
+def directory_keys(directory):
+    # Uproot has no public index for TKeys. Its name lookup treats a literal "/" as a directory separator.
+    return directory._keys
+
+
 def list_objects(obj):
     if isinstance(obj, uproot.ReadOnlyDirectory):
         nodes = []
-        for key, classname in obj.classnames(recursive=False, cycle=True).items():
+        for index, key in enumerate(directory_keys(obj)):
+            classname = key.classname()
             kind = "container" if classname in FILE_GROUPS else object_kind(classname)
-            node = dict(key=key, name=key, kind=kind, classname=classname)
+            node = dict(key=index, name=key.name(cycle=True), kind=kind, classname=classname)
             if classname in DIRECTORY_CLASSES:
                 try:
                     # Read only the direct keys. len(directory) also counts keys in subdirectories.
-                    node["object_count"] = sum(1 for _ in obj[key].iterkeys(recursive=False, cycle=True))
+                    node["object_count"] = len(directory_keys(key.get()))
                 except Exception:
                     # Keep the parent usable. Report the read error when the user opens this directory.
                     pass
@@ -323,10 +324,7 @@ def preview_plot(item, cells):
         kind, plot = "histogram", stored_histogram(item)
     else:
         kind, plot = "heatmap", stored_heatmap(item)
-    for key in ("title", "x_label", "y_label", "z_label"):
-        if key in plot:
-            plot[key] = drawing_text(plot[key])
-    return json_plot(kind, plot), cells - size
+    return json_plot(kind, plot), plot["title"], cells - size
 
 
 def canvas_preview(canvas, nodes, cells=250_000, objects=512, depth=16):
@@ -336,6 +334,7 @@ def canvas_preview(canvas, nodes, cells=250_000, objects=512, depth=16):
     def visit(pad, name, bounds, nodes, depth):
         layers, missing, children, legends = [], [], [], []
         by_object = {}
+        titles = set()
         logs = [bool(pad.member("fLog" + axis, none_if_missing=True)) for axis in "xyz"]
 
         def collect(group, nodes):
@@ -360,11 +359,17 @@ def canvas_preview(canvas, nodes, cells=250_000, objects=512, depth=16):
                             raise ValueError("Invalid line coordinates.")
                         layers.append(dict(name=node["name"], line=coords))
                     elif classname in GRAPH_CLASSES or classname in HISTOGRAM_CLASSES:
-                        data, cells = preview_plot(item, cells)
+                        data, plot_title, cells = preview_plot(item, cells)
+                        titles.add(plot_title)
                         layer = dict(name=node["name"], **data)
                         layers.append(layer)
                         by_object[id(item)] = layer
-                    else:
+                    elif classname == "TPaveText" and item.member("fName") == "title" and item.member("@fBits") & 1:
+                        # ROOT owns the title box. Report it if it contains anything besides a plot title.
+                        lines = item.member("fLines")
+                        if len(lines) != 1 or lines[0].member("fTitle") not in titles:
+                            missing.append(classname)
+                    elif classname != "TFrame":
                         missing.append(classname)
                 except Exception:
                     # A corrupt primitive must not prevent access to other plots or the pad listing.
@@ -380,7 +385,7 @@ def canvas_preview(canvas, nodes, cells=250_000, objects=512, depth=16):
                     if layer is None:
                         unmatched = True
                     else:
-                        layer["name"] = drawing_text(entry.member("fLabel")) or layer["name"]
+                        layer["name"] = entry.member("fLabel") or layer["name"]
                 if unmatched:
                     missing.append("TLegend")
             except Exception:
@@ -399,7 +404,7 @@ def canvas_preview(canvas, nodes, cells=250_000, objects=512, depth=16):
                 omitted.append("TPad")
 
     title = canvas.member("fTitle", none_if_missing=True) if canvas.classname == "TCanvas" else None
-    visit(canvas, drawing_text(title or canvas.member("fName")), [0., 0., 1., 1.], nodes, depth)
+    visit(canvas, title or canvas.member("fName"), [0., 0., 1., 1.], nodes, depth)
     return dict(pads=pads, omitted=omitted)
 
 
@@ -439,7 +444,12 @@ def branch_histogram(branch, canceled, cache_bytes=64 * 1024**2):
     if not filled:
         raise ValueError(f"No finite numeric values in {branch.num_entries} entries ({skipped} non-finite values).")
 
-    if low == high:
+    if values.dtype.kind != "f" and max(abs(low), abs(high)) < 2**52:
+        # Use whole widths to prevent false peaks. A double can represent half-integer edges in this range.
+        span = int(high - low)
+        width = 1 if span < 100 else span // 50 + 1
+        edges = low + np.arange(span // width + 2) * width - 0.5
+    elif low == high:
         padding = max(0.5, abs(low) * 0.01)
         limit = float(np.finfo(np.float64).max)
         edges = np.array([max(-limit, low - padding), min(limit, high + padding)])
@@ -480,6 +490,10 @@ def read_requests(requests):
 def send_arrays(header, arrays):
     # Prepare every buffer before the header commits the reader to its byte count.
     payloads = [memoryview(np.ascontiguousarray(values, dtype="<f8")).cast("B") for values in arrays]
+    send_payloads(header, payloads)
+
+
+def send_payloads(header, payloads):
     send(header)
     try:
         for payload in payloads:
@@ -491,7 +505,7 @@ def send_arrays(header, arrays):
         raise SystemExit(1) from error
 
 
-def read_drawing(directory, key):
+def read_drawing(key):
     # TCanvas::Streamer writes the TPad base first, then window settings. Only the pad holds plotted objects.
     class Model_TCanvas(uproot.model.Model):
         def read_members(self, chunk, cursor, context, file):
@@ -506,21 +520,28 @@ def read_drawing(directory, key):
 
     # The TVirtualPad base contains display attributes and a TQObject with no data on disk.
     # Skip it and unsupported graph payloads by byte count, only while reading this drawing.
-    classes = directory.file.custom_classes
+    classes = key.file.custom_classes
     if classes is None:
-        return directory[key]
+        return key.get()
     overrides = {name: uproot.model.unknown_class(name) for name in ("TVirtualPad", "TGraphPolar", "TGraphMultiErrors")}
     overrides["TCanvas"] = Model_TCanvas
     saved = {name: classes.get(name) for name in overrides}
     try:
         classes.update(overrides)
-        return directory[key]
+        return key.get()
     finally:
         for name, model in saved.items():
             if model is None:
                 classes.pop(name, None)
             else:
                 classes[name] = model
+
+
+def open_child(parent, key):
+    if isinstance(parent, uproot.ReadOnlyDirectory):
+        entry = directory_keys(parent)[key] if isinstance(key, int) else parent.key(key)
+        return read_drawing(entry) if entry.classname() in DRAWING_GROUPS else entry.get()
+    return drawing_members(parent)[key] if parent.classname in DRAWING_GROUPS else parent[key]
 
 
 class ContainerCache:
@@ -540,28 +561,23 @@ class ContainerCache:
             obj, start = self.root, 0
         # A canvas already contains all its pads. Cache it while the user moves between its children.
         while start < len(parent) and getattr(obj, "classname", None) not in DRAWING_GROUPS:
-            key = parent[start]
-            if isinstance(obj, type(self.root)) and obj.key(key).classname() in DRAWING_GROUPS:
-                obj = read_drawing(obj, key)
-            else:
-                obj = obj[key]
+            obj = open_child(obj, parent[start])
             start += 1
         self.path, self.container = parent[:start], obj
         for key in path[start:]:
-            if getattr(obj, "classname", None) in DRAWING_GROUPS:
-                obj = drawing_members(obj)[key]
-            else:
-                obj = obj[key]
+            obj = open_child(obj, key)
         return obj
 
 
 def handle_request(containers, request, canceled, canvas_script):
     if request["op"] == "save":
+        directory = str(Path(request["directory"]).expanduser().resolve())
+        directory.encode("utf-8")  # Never replace a byte in the output path with a question mark.
         try:
-            saved = save_png(request, canvas_script)
+            png = render_png(request, canvas_script).getbuffer()
         except ModuleNotFoundError as error:
             raise ValueError(f"Missing {error.name}. Run python3 build.py in the project directory. Python: {sys.executable}") from error
-        send(dict(saved=saved))
+        send_payloads(dict(directory=directory, png_bytes=len(png)), [png])
         return
 
     listing = request["op"] in ("list", "canvas")
@@ -636,8 +652,10 @@ def serve(filename, canvas_script):
 
 
 if __name__ == "__main__":
-    if "save_png" not in globals():
-        from export_png import save_png
+    # Uproot stores each invalid UTF-8 byte as a lone surrogate. Let the UTF-8 encoder replace it with "?" in all replies.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if "render_png" not in globals():
+        from export_png import render_png
     try:
         import awkward as ak
         import numpy as np

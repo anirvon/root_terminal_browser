@@ -81,10 +81,12 @@ class ReaderTest(unittest.TestCase):
                 self.assertEqual(empty["object_count"], 0)
                 self.assertEqual(plots["object_count"], 3)
                 self.assertNotIn("object_count", note)
-                contents = reader.list_objects(root[plots["key"]])["nodes"]
+                cache = reader.ContainerCache(root)
+                contents = reader.list_objects(cache.resolve([plots["key"]], listing=True))["nodes"]
                 self.assertEqual([node["name"] for node in contents], ["nested;1", "data;1", "data;2"])
                 self.assertEqual(contents[0]["object_count"], 2)
-                with patch.object(uproot.ReadOnlyDirectory, "__getitem__", side_effect=OSError("Unreadable directory")):
+                self.assertEqual([str(cache.resolve([plots["key"], node["key"]], listing=False)) for node in contents[1:]], ["old", "new"])
+                with patch.object(uproot.reading.ReadOnlyKey, "get", side_effect=OSError("Unreadable directory")):
                     unavailable = reader.list_objects(root)["nodes"]
                 self.assertEqual([node["name"] for node in unavailable], ["empty;1", "plots;1", "note;1"])
                 self.assertTrue(all("object_count" not in node for node in unavailable))
@@ -214,7 +216,8 @@ class ReaderTest(unittest.TestCase):
                     self.assertEqual(scalar["skipped"], 2)
                     self.assertEqual(scalar["stats"], dict(mean=1.5, std_dev=1.5))
                     fixed = request("plot", "T;1", branches["array"])["histogram"]
-                    np.testing.assert_array_equal(fixed["values"], np.histogram([1, 2, 3, 4, 5, 6] * 2, bins=fixed["edges"])[0])
+                    self.assertEqual(fixed["edges"], [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5])
+                    self.assertEqual(fixed["values"], [2] * 6)
                     jagged = request("plot", "T;1", branches["hits"])["histogram"]
                     self.assertEqual(jagged["values"], [4])
                     self.assertEqual(jagged["stats"], dict(mean=2.5, std_dev=0.0))

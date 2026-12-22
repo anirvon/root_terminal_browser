@@ -77,28 +77,50 @@ struct Axes<'a> {
     y_label: &'a str,
 }
 
+struct PadPlots<'a> {
+    axes: Axes<'a>,
+    map: Option<(&'a Heatmap, Axis)>,
+    layers: Vec<&'a Layer>,
+}
+
 const MARKERS: &[u8] = b"*ox^sv0123456789";
 
 impl Pad {
     // A saved canvas can be written before ROOT paints it. Its frame limits can still be 0..1.
     // Fit the axes to the union of all plotted data, including the errors of every graph.
-    fn axes(&self) -> Result<(Axes<'_>, Option<(&Heatmap, Axis)>), &'static str> {
+    fn plots(&self) -> Result<PadPlots<'_>, &'static str> {
         let [x, y, z] = self.log;
         let scales = Scales { x, y, z };
         let mut axes: Option<Axes> = None;
         let mut map = None;
+        let mut layers = Vec::with_capacity(self.layers.len());
+        let mut first_error = None;
         for layer in &self.layers {
-            let ((x, y), styles, x_label, y_label) = match layer {
-                Layer::Bars { histogram: h, .. } => (one_axes(h, scales)?, &h.styles[..], &h.x_label, &h.y_label),
-                Layer::Points { graph: g, .. } => (g.axes(scales)?, &g.styles[..], &g.x_label, &g.y_label),
+            let (limits, styles, x_label, y_label) = match layer {
+                Layer::Bars { histogram: h, .. } => (one_axes(h, scales), &h.styles[..], &h.x_label, &h.y_label),
+                Layer::Points { graph: g, .. } => (g.axes(scales), &g.styles[..], &g.x_label, &g.y_label),
                 Layer::Map { heatmap: h } => {
-                    if map.is_some() { return Err("Multiple maps. Select a plot."); }
-                    let (x, y, z) = map_axes(h, scales)?;
-                    map = Some((h.as_ref(), z));
-                    ((x, y), &h.styles[..], &h.x_label, &h.y_label)
+                    let limits = map_axes(h, scales);
+                    if let Ok((_, _, z)) = limits {
+                        if map.is_some() { return Err("Multiple maps. Select a plot."); }
+                        map = Some((h.as_ref(), z));
+                    }
+                    (limits.map(|(x, y, _)| (x, y)), &h.styles[..], &h.x_label, &h.y_label)
                 }
-                Layer::Line { .. } => continue,
+                Layer::Line { .. } => {
+                    layers.push(layer);
+                    continue;
+                }
             };
+            // ROOT can use an empty histogram as a frame. On a log axis, omit it from the plot and the legend.
+            let (x, y) = match limits {
+                Ok(limits) => limits,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            layers.push(layer);
             let shared = axes.get_or_insert(Axes { x, y, styles, x_label, y_label });
             // map_grid computes its stride from the map's own Y labels, even if a graph came first.
             if matches!(layer, Layer::Map { .. }) {
@@ -111,16 +133,17 @@ impl Pad {
             shared.y.low = shared.y.low.min(y.low);
             shared.y.high = shared.y.high.max(y.high);
         }
-        Ok((axes.ok_or("No plot to preview.")?, map))
+        let axes = axes.ok_or(first_error.unwrap_or("No plot to preview."))?;
+        Ok(PadPlots { axes, map, layers })
     }
 
-    fn legend(&self, width: usize, markers: &[u8], has_map: bool) -> Result<Vec<String>, &'static str> {
-        let names: Vec<_> = self.layers.iter().filter_map(|layer| match layer {
+    fn legend(layers: &[&Layer], width: usize, markers: &[u8], show_single: bool) -> Result<Vec<String>, &'static str> {
+        let names: Vec<_> = layers.iter().filter_map(|layer| match layer {
             Layer::Bars { name, .. } | Layer::Points { name, .. } => Some(name),
             _ => None,
         }).collect();
         if names.len() > markers.len() { return Err("Too many plots to overlay."); }
-        if names.len() < 2 && !has_map { return Ok(vec![]); }
+        if names.len() < 2 && !show_single { return Ok(vec![]); }
         let mut legend: Vec<String> = Vec::new();
         for (name, &marker) in names.into_iter().zip(markers) {
             let label = format!("{} {name}", marker as char);
@@ -135,11 +158,11 @@ impl Pad {
     }
 
     pub fn chart(&self, width: usize, height: usize, palette: Palette) -> Result<PadChart, &'static str> {
-        let (axes, map) = self.axes()?;
+        let PadPlots { axes, map, layers } = self.plots()?;
         let Axes { x, y, styles, x_label, y_label } = axes;
         // The map already uses '*' for one color level.
         let markers = &MARKERS[usize::from(map.is_some())..];
-        let legend = self.legend(width, markers, map.is_some())?;
+        let legend = Self::legend(&layers, width, markers, map.is_some() || layers.len() < self.layers.len())?;
         if height < 5 + legend.len() { return Err("Enlarge the terminal."); }
         let titles = height >= 10 + legend.len() && x_label.width() + 3 <= width && y_label.width() + 3 <= width;
         let rows = height - 3 - legend.len() - 2 * usize::from(titles);
@@ -152,7 +175,7 @@ impl Pad {
         let mut cells = vec![b' '; columns * rows];
         let mut markers = markers.iter().copied();
         let mut omitted_line = false;
-        for layer in &self.layers {
+        for layer in layers {
             let (glyph, data) = match layer {
                 Layer::Bars { histogram, .. } => {
                     let mut data = histogram_cells(histogram, columns, rows, x, y);
@@ -242,6 +265,51 @@ mod tests {
 
     fn pad(layers: Vec<Layer>) -> Pad {
         Pad { name: "test".into(), bounds: [0., 0., 1., 1.], log: [false; 3], layers, omitted: vec![] }
+    }
+
+    #[test]
+    fn empty_layers_do_not_hide_other_plots_on_log_axes() {
+        let bars = |v| Layer::Bars {
+            name: "bars".into(), histogram: Box::new(Histogram { edges: vec![1., 2.], values: vec![v], ..Default::default() }),
+        };
+        let points = |v| Layer::Points {
+            name: "scan".into(), graph: Box::new(Graph { x: vec![1.5], y: vec![v], ..Default::default() }),
+        };
+        for mask in 0u32..16 {
+            let value = |bit| if mask & bit != 0 { 5. } else { -1. };
+            let mut p = pad(vec![bars(value(1)), points(value(2)), bars(value(4)), points(value(8))]);
+            p.log[1] = true;
+            let result = p.chart(60, 20, Palette::Mono);
+            if mask == 0 {
+                assert_eq!(result.err(), Some("Log Y needs positive bins."));
+            } else {
+                let chart = result.unwrap();
+                assert_eq!(chart.legend.join(" ").split_whitespace().count(), 2 * mask.count_ones() as usize, "layers {mask:04b}");
+            }
+        }
+
+        // ROOT can save an empty histogram for the frame. Hidden layers must not use up the available markers.
+        let mut p = pad((0..MARKERS.len()).map(|_| bars(0.)).collect());
+        p.log[1] = true;
+        p.layers.push(points(5.));
+        let chart = p.chart(60, 20, Palette::Mono).unwrap();
+        assert_eq!(chart.legend, ["* scan"]);
+        assert_eq!(chart.lines.concat().matches('*').count(), 1);
+    }
+
+    #[test]
+    fn log_z_ignores_only_maps_without_positive_bins() {
+        let map = |v| Layer::Map { heatmap: Box::new(Heatmap {
+            x_edges: vec![0., 1.], y_edges: vec![0., 1.], values: vec![v], ..Default::default()
+        }) };
+        let mut p = pad(vec![map(-1.)]);
+        p.log[2] = true;
+        assert_eq!(p.chart(60, 20, Palette::Mono).err(), Some("Log Z needs positive bins."));
+        p.layers.push(map(1.));
+        p.layers.push(map(0.));
+        assert!(p.chart(60, 20, Palette::Mono).is_ok());
+        p.layers.push(map(2.));
+        assert_eq!(p.chart(60, 20, Palette::Mono).err(), Some("Multiple maps. Select a plot."));
     }
 
     #[test]

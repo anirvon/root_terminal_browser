@@ -103,7 +103,7 @@ def draw(request):
     h = request["graph"] if is_graph else request["histogram"]
     axes = request["axes"]
     is_map = len(axes) == 3
-    name = request["name"].rsplit("/", 1)[-1].rsplit(";", 1)[0]
+    name = request["name"]
     aspect = request.get("aspect")
     width, height = request.get("canvas_size", (1350, 825))
     canvas = ROOT.TCanvas("root_browser_canvas", "", width, height)

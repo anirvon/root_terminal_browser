@@ -41,23 +41,25 @@ class DemoTest(unittest.TestCase):
         supported = reader.HISTOGRAM_CLASSES | reader.GRAPH_CLASSES | {"TTree", "TNtuple", "TNtupleD", "TMultiGraph", "TCanvas", "TPad"}
         seen, unsupported = set(), set()
         plots = {}
+        pads = ["spectrum", "correlation", "waveform", "voltage", "calibration", "comparison"]
         with unchanged_input(sample), subprocess.Popen([sys.executable, project / "src/root_reader.py", sample],
                                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
                 top = json.loads(proc.stdout.readline())["nodes"]
                 self.assertEqual(top[0]["classname"], "TGraphAsymmErrors")
-                pending = [([], top)]
+                pending = [([], [], top)]
                 while pending:
-                    parent, nodes = pending.pop()
+                    parent, names, nodes = pending.pop()
                     self.assertTrue(nodes, parent)
                     for node in nodes:
-                        path = parent + [node["key"]]
+                        keys = parent + [node["key"]]
+                        path = names + [node["name"]]
                         kind, classname = node["kind"], node["classname"]
                         if kind == "other":
                             unsupported.add(classname)
                             continue
                         op = "list" if kind == "container" else "plot"
-                        proc.stdin.write(json.dumps(dict(op=op, path=path)).encode() + b"\n")
+                        proc.stdin.write(json.dumps(dict(op=op, path=keys)).encode() + b"\n")
                         proc.stdin.flush()
                         reply = json.loads(proc.stdout.readline())
                         if kind == "branch" and node["name"] == "trigger":
@@ -66,9 +68,8 @@ class DemoTest(unittest.TestCase):
                         self.assertNotIn("error", reply, (path, reply.get("error")))
                         seen.add(classname)
                         if kind == "container":
-                            pending.append((path, reply["nodes"]))
+                            pending.append((keys, path, reply["nodes"]))
                             if path == ["detector;1"]:
-                                pads = ["spectrum", "correlation", "waveform", "voltage", "calibration", "comparison"]
                                 self.assertEqual([child["name"] for child in reply["nodes"]], pads)
                             elif path == ["energy_overlay;1"]:
                                 self.assertEqual([child["name"] for child in reply["nodes"]], ["pions", "protons", "legend"])
@@ -91,14 +92,14 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(unsupported, {"TLine", "TLegend", "TObjString"})
         # Compare the complete plots, including their titles, statistics and error arrays.
         originals = [("spectra;1", "energy;1"), ("maps;1", "energy;1"), ("graphs;1", "pulse;1"), ("graphs;1", "gain;1"), ("response;1",)]
-        for index, path in enumerate(originals):
-            self.assertEqual(plots["detector;1", index, 0], plots[path], path)
-        self.assertEqual(plots["detector;1", 4, 1], plots["profile;1",])
+        for pad, path in zip(pads, originals):
+            self.assertEqual(plots["detector;1", pad, path[-1].rsplit(";", 1)[0]], plots[path], path)
+        self.assertEqual(plots["detector;1", "calibration", "profile"], plots["profile;1",])
         self.assertEqual(plots["profile;1",]["graph"]["profile"]["entries"], 2048)
-        for index in range(2):
-            self.assertEqual(plots["detector;1", 5, 0, index], plots["graphs;1", "channels;1", index])
+        for name in ("A", "B"):
+            self.assertEqual(plots["detector;1", "comparison", "channels", name], plots["graphs;1", "channels;1", name])
 
-        pions, protons = (plots["energy_overlay;1", i]["histogram"] for i in range(2))
+        pions, protons = (plots["energy_overlay;1", name]["histogram"] for name in ("pions", "protons"))
         self.assertEqual(pions["edges"], protons["edges"])
         np.testing.assert_allclose(pions["edges"], np.linspace(0., 5., 51))
         self.assertLess(np.argmax(protons["values"]), np.argmax(pions["values"]))

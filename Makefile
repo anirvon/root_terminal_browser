@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help release-tests unit viewer screenshots terminal layout integrity fuzz fuzz-render fuzz-reader monkey memory
+.PHONY: help release-tests unit viewer screenshots terminal terminal-rust layout integrity fuzz fuzz-render fuzz-reader monkey memory
 
 PYTHON ?= $(or $(realpath .root-browser-venv),.root-browser-venv)/bin/python
 SEED ?= 1729
@@ -10,8 +10,9 @@ STEPS ?= 1000
 help:
 	@echo "Use 'make release-tests' for the full suite. See docs/manual.md for individual targets."
 	@echo "Use 'make screenshots' to update the README images from the sample file."
+	@echo "Use './tools/prepare_release.sh X.Y.Z' to prepare and test a local release."
 
-release-tests: unit terminal layout integrity fuzz monkey memory
+release-tests: unit terminal-rust terminal layout integrity fuzz monkey memory
 
 unit:
 	cargo test --locked
@@ -25,6 +26,10 @@ screenshots: viewer
 
 terminal: viewer
 	"$(PYTHON)" tests/terminal_views.py
+
+terminal-rust: viewer
+	cargo test --release --locked --bin root-browser reader::tests::replaces_invalid_bytes_in_reader_replies -- --ignored --exact
+	cargo test --release --locked --test terminal -- --ignored
 
 layout: viewer
 	"$(PYTHON)" tests/terminal_layout.py

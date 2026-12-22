@@ -36,7 +36,7 @@ def mutate(data, rng):
 
 
 def requests(rng):
-    cases = [("plot", ["first;1"]), ("plot", ["response;1"]), ("list", ["events;1"]), ("plot", ["events;1", 0])]
+    cases = [("plot", [0]), ("plot", [1]), ("list", [2]), ("plot", [2, 0])]
     parts = ["first;1", "events;1", "spectra;1", "", "absent;23", "測定", 0, -2, 999, None, {}]
     for _ in range(24):
         path = rng.choices(parts, k=rng.randrange(5))
@@ -48,7 +48,7 @@ def check_reply(reply):
     if "error" in reply:
         assert isinstance(reply["error"], str) and reply["error"] and "MemoryError" not in reply["error"], reply
     elif "nodes" in reply:
-        assert isinstance(reply["nodes"], list) and all("key" in node and "kind" in node for node in reply["nodes"]), reply
+        assert isinstance(reply["nodes"], list) and all(isinstance(node.get("key"), int) and "kind" in node for node in reply["nodes"]), reply
     elif "histogram" in reply:
         hist = reply["histogram"]
         assert len(hist["edges"]) == len(hist["values"]) + 1, hist

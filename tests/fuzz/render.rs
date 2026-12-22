@@ -1,6 +1,7 @@
 use crate::browser::Scales;
+use crate::canvas::Pad;
 use crate::graph::graph_chart;
-use crate::heatmap::{map_axes, map_band, map_grid};
+use crate::heatmap::{map_axes, map_band, map_grid, Palette};
 use crate::live::Band;
 use crate::plot::{chart, one_axes};
 use crate::projection::{profile, project, Direction};
@@ -68,7 +69,8 @@ fn check_case(seed: u64) {
     let has_x = !scales.x || hist.edges[nx] > 0.0;
     let has_y = hist.values.iter().zip(&hist.edges[1..]).any(|(&v, &edge)| v > 0.0 && (!scales.x || edge > 0.0));
     let axes = one_axes(&hist, scales);
-    assert_eq!(axes.is_ok(), has_x && (!scales.y || has_y));
+    let visible_histogram = has_x && (!scales.y || has_y);
+    assert_eq!(axes.is_ok(), visible_histogram);
     if let Ok((x, y)) = axes {
         let (lines, gutter) = chart(&hist, width, height, x, y);
         assert_eq!(lines.len(), height + 2);
@@ -78,7 +80,7 @@ fn check_case(seed: u64) {
     }
     let map = Heatmap {
         title: String::new(), x_label: String::new(), y_label: String::new(), z_label: String::new(),
-        x_edges: hist.edges, y_edges: rng.edges(ny), values: (0..nx * ny).map(|_| rng.value()).collect(),
+        x_edges: hist.edges.clone(), y_edges: rng.edges(ny), values: (0..nx * ny).map(|_| rng.value()).collect(),
         styles: [rng.style(), rng.style(), rng.style()], sumw2: vec![1.; (nx + 2) * (ny + 2)], ..Heatmap::default()
     };
     // Sum individual source cells as a reference, including bands clipped at the top or right.
@@ -118,7 +120,8 @@ fn check_case(seed: u64) {
     let has_z = map.values.iter().enumerate().any(|(i, &v)| v > 0.0 && (!scales.x || map.x_edges[i % nx + 1] > 0.0)
                                                                        && (!scales.y || map.y_edges[i / nx + 1] > 0.0));
     let axes = map_axes(&map, scales);
-    assert_eq!(axes.is_ok(), has_x && (!scales.y || map.y_edges[ny] > 0.0) && (!scales.z || has_z));
+    let visible_map = has_x && (!scales.y || map.y_edges[ny] > 0.0) && (!scales.z || has_z);
+    assert_eq!(axes.is_ok(), visible_map);
     if let Ok((x, y, z)) = axes {
         let grid = map_grid(&map, width, height, (x, y, z), false);
         let columns = width - grid.gutter - grid.z_ruler.label_width() - 4;
@@ -166,6 +169,16 @@ fn check_case(seed: u64) {
         let markers = chart.lines[..height].iter().map(|line| line[chart.gutter..].matches('*').count()).sum::<usize>();
         assert!((1..=visible).contains(&markers));
     }
+
+    // Leave enough space for all labels. Any visible layer must give the pad a usable range.
+    let mut data = serde_json::json!({
+        "name": "overlay", "bounds": [0., 0., 1., 1.], "log": [scales.x, scales.y, scales.z], "omitted": [],
+        "layers": [{"name": "bars", "histogram": hist}, {"name": "points", "graph": graph}, {"heatmap": map}]
+    });
+    data["layers"].as_array_mut().unwrap().rotate_left(rng.below(3));
+    let pad: Pad = serde_json::from_value(data).unwrap();
+    let chart = pad.chart(100, 24, Palette::Mono);
+    assert_eq!(chart.is_ok(), visible_histogram || visible_map || visible > 0);
 }
 
 #[test]
